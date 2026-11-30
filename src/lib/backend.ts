@@ -350,15 +350,12 @@ function localProfiles(): { id: string; data: UserData }[] {
   return out;
 }
 
-export async function gameLeaderboard(game: GameId, limit = 50): Promise<LeaderRow[]> {
+export async function gameLeaderboard(game: GameId, limit = 50, only?: string[]): Promise<LeaderRow[]> {
   const meta = GAME_MAP[game];
   if (supabase) {
-    const { data, error } = await supabase
-      .from('scores')
-      .select('user_id, username, avatar, score')
-      .eq('game_id', game)
-      .order('score', { ascending: !!meta.lowerIsBetter })
-      .limit(limit);
+    let qb = supabase.from('scores').select('user_id, username, avatar, score').eq('game_id', game);
+    if (only) qb = qb.in('user_id', only);
+    const { data, error } = await qb.order('score', { ascending: !!meta.lowerIsBetter }).limit(limit);
     if (error) throw new Error(error.message);
     return (data ?? []).map((r) => ({ id: r.user_id, username: r.username, avatar: r.avatar ?? newUserData().avatar, value: Number(r.score) }));
   }
@@ -369,9 +366,11 @@ export async function gameLeaderboard(game: GameId, limit = 50): Promise<LeaderR
     .slice(0, limit);
 }
 
-export async function xpLeaderboard(limit = 50): Promise<LeaderRow[]> {
+export async function xpLeaderboard(limit = 50, only?: string[]): Promise<LeaderRow[]> {
   if (supabase) {
-    const { data, error } = await supabase.from('profiles').select('id, username, avatar, xp, level').order('xp', { ascending: false }).limit(limit);
+    let qb = supabase.from('profiles').select('id, username, avatar, xp, level');
+    if (only) qb = qb.in('id', only);
+    const { data, error } = await qb.order('xp', { ascending: false }).limit(limit);
     if (error) throw new Error(error.message);
     return (data ?? []).map((r) => ({ id: r.id, username: r.username, avatar: r.avatar ?? newUserData().avatar, value: r.xp ?? 0, level: r.level ?? levelFromXp(r.xp ?? 0) }));
   }
@@ -420,14 +419,11 @@ export async function chessRatingOf(userId: string): Promise<ChessRating | null>
   }
 }
 
-export async function chessEloLeaderboard(limit = 50): Promise<EloRow[]> {
+export async function chessEloLeaderboard(limit = 50, only?: string[]): Promise<EloRow[]> {
   if (!supabase) return [];
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('id, username, avatar, chess_rating, chess_peak, chess_games, chess_wins, chess_losses, chess_draws')
-    .gt('chess_games', 0)
-    .order('chess_rating', { ascending: false })
-    .limit(limit);
+  let qb = supabase.from('profiles').select('id, username, avatar, chess_rating, chess_peak, chess_games, chess_wins, chess_losses, chess_draws').gt('chess_games', 0);
+  if (only) qb = qb.in('id', only);
+  const { data, error } = await qb.order('chess_rating', { ascending: false }).limit(limit);
   if (error) {
     if (/chess_rating|column/i.test(error.message)) throw new Error('Chess ratings aren’t set up on the server yet (run supabase/schema.sql).');
     throw new Error(error.message);
@@ -464,14 +460,103 @@ export async function raceRatingOf(userId: string): Promise<RaceRating | null> {
     return null;
   }
 }
-export async function raceEloLeaderboard(limit = 50): Promise<RaceEloRow[]> {
+export async function raceEloLeaderboard(limit = 50, only?: string[]): Promise<RaceEloRow[]> {
   if (!supabase) return [];
-  const { data, error } = await supabase.from('profiles').select(`id, username, avatar, ${RACE_COLS}`).gt('race_games', 0).order('race_rating', { ascending: false }).limit(limit);
+  let qb = supabase.from('profiles').select(`id, username, avatar, ${RACE_COLS}`).gt('race_games', 0);
+  if (only) qb = qb.in('id', only);
+  const { data, error } = await qb.order('race_rating', { ascending: false }).limit(limit);
   if (error) {
     if (/race_rating|column/i.test(error.message)) throw new Error('Race ratings aren’t set up on the server yet (run supabase/schema.sql).');
     throw new Error(error.message);
   }
   return (data ?? []).map((r) => ({ id: r.id, username: r.username, avatar: r.avatar ?? newUserData().avatar, ...raceFrom(r) }));
+}
+
+/* ---------------- Friends & public profiles ---------------- */
+export interface Friend {
+  id: string; // friendship id
+  friend: string; // their user id
+  status: 'pending' | 'accepted';
+  outgoing: boolean;
+  username: string;
+  avatar: Avatar;
+  xp: number;
+  level: number;
+  lastSeen: string | null;
+  chessRating: number;
+  raceRating: number;
+}
+const friendsErr = (m: string) => (/my_friends|friend_request|friendships|does not exist|schema cache/i.test(m) ? 'Friends aren’t set up on the server yet (run supabase/schema.sql).' : m);
+export async function myFriends(): Promise<Friend[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.rpc('my_friends');
+  if (error) throw new Error(friendsErr(error.message));
+  return ((data ?? []) as Record<string, unknown>[]).map((r) => ({
+    id: r.id as string,
+    friend: r.friend as string,
+    status: r.status as Friend['status'],
+    outgoing: !!r.outgoing,
+    username: r.username as string,
+    avatar: (r.avatar as Avatar) ?? newUserData().avatar,
+    xp: Number(r.xp ?? 0),
+    level: Number(r.level ?? 1),
+    lastSeen: (r.last_seen as string) ?? null,
+    chessRating: Number(r.chess_rating ?? 1200),
+    raceRating: Number(r.race_rating ?? 1200),
+  }));
+}
+export async function sendFriendRequest(username: string): Promise<'pending' | 'accepted'> {
+  if (!supabase) throw new Error('Friends need the online server');
+  const { data, error } = await supabase.rpc('friend_request', { p_username: username });
+  if (error) throw new Error(friendsErr(error.message));
+  const row = (Array.isArray(data) ? data[0] : data) as { status: 'pending' | 'accepted' };
+  return row.status;
+}
+export async function respondFriend(id: string, accept: boolean) {
+  if (!supabase) return;
+  const { error } = await supabase.rpc('friend_respond', { p_id: id, p_accept: accept });
+  if (error) throw new Error(friendsErr(error.message));
+}
+export async function removeFriend(id: string) {
+  if (!supabase) return;
+  const { error } = await supabase.rpc('friend_remove', { p_id: id });
+  if (error) throw new Error(friendsErr(error.message));
+}
+
+export interface PublicProfile {
+  id: string;
+  username: string;
+  avatar: Avatar;
+  xp: number;
+  level: number;
+  data: UserData;
+  updatedAt: string | null;
+  chess: ChessRating;
+  race: RaceRating;
+}
+export async function publicProfile(username: string): Promise<PublicProfile | null> {
+  if (!supabase) return null;
+  const cols = `id, username, avatar, xp, level, data, updated_at, chess_rating, chess_peak, chess_games, chess_wins, chess_losses, chess_draws, ${RACE_COLS}`;
+  let { data, error } = await supabase.from('profiles').select(cols).eq('username', username).maybeSingle();
+  if (!data && !error) {
+    // case-insensitive fallback (escape LIKE wildcards in the name)
+    ({ data, error } = await supabase.from('profiles').select(cols).ilike('username', username.replace(/[\\%_]/g, (c) => `\\${c}`)).maybeSingle());
+  }
+  if (error) throw new Error(error.message);
+  if (!data) return null;
+  const r = data as Record<string, unknown>;
+  const nums = r as Record<string, number>;
+  return {
+    id: r.id as string,
+    username: r.username as string,
+    avatar: (r.avatar as Avatar) ?? newUserData().avatar,
+    xp: Number(r.xp ?? 0),
+    level: Number(r.level ?? 1),
+    data: normalizeUserData((r.data as Partial<UserData>) ?? {}),
+    updatedAt: (r.updated_at as string) ?? null,
+    chess: ratingFrom(nums),
+    race: raceFrom(nums),
+  };
 }
 
 export function clearAllLocalData() {

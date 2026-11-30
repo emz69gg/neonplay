@@ -92,6 +92,24 @@ export function Frame({ id, size }: { id?: string; size: number }) {
         </>
       );
     }
+    case 'frost':
+      return (
+        <>
+          <span className="rounded-full" style={{ ...box, border: `${Math.max(2, size * 0.06)}px solid #bae6fd`, boxShadow: '0 0 12px #7dd3fc, inset 0 0 10px #e0f2fe88' }} />
+          <svg className="cosfx" viewBox="0 0 100 100" style={{ ...box, animation: 'cos-spin 24s linear infinite' }}>
+            {Array.from({ length: 8 }).map((_, i) => {
+              const a = (i / 8) * Math.PI * 2;
+              const x = 50 + 47 * Math.cos(a);
+              const y = 50 + 47 * Math.sin(a);
+              return (
+                <g key={i} transform={`translate(${x} ${y}) rotate(${(a * 180) / Math.PI})`} stroke="#f0f9ff" strokeWidth="1.6" strokeLinecap="round" style={{ filter: 'drop-shadow(0 0 2px #7dd3fc)' }}>
+                  <path d="M-5 0 H5 M0 -5 V5 M-3.5 -3.5 L3.5 3.5 M-3.5 3.5 L3.5 -3.5" />
+                </g>
+              );
+            })}
+          </svg>
+        </>
+      );
     case 'cosmic':
       return (
         <>
@@ -142,6 +160,7 @@ const PET_ANIM: Record<string, CSSProperties> = {
   dragon: anim('cos-hover', '1.4s'),
   ufo: anim('cos-hover', '2.2s'),
   spirit: { animation: 'cos-orbit 3.5s linear infinite' },
+  snowman: anim('cos-sway', '1.8s'),
 };
 
 /** A small companion that sits beside the avatar. */

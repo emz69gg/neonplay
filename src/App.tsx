@@ -10,6 +10,8 @@ const GamePage = lazy(() => import('./pages/GamePage'));
 const Leaderboard = lazy(() => import('./pages/Leaderboard'));
 const Profile = lazy(() => import('./pages/Profile'));
 const Shop = lazy(() => import('./pages/Shop'));
+const Friends = lazy(() => import('./pages/Friends'));
+const PublicProfile = lazy(() => import('./pages/PublicProfile'));
 const NotFound = lazy(() => import('./pages/NotFound'));
 
 function Splash() {
@@ -38,6 +40,8 @@ function Shell() {
           <Route path="/leaderboard" element={<Leaderboard />} />
           <Route path="/profile" element={<Profile />} />
           <Route path="/shop" element={<Shop />} />
+          <Route path="/friends" element={<Friends />} />
+          <Route path="/u/:username" element={<PublicProfile />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </Suspense>

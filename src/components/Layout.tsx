@@ -5,6 +5,7 @@ import { CATEGORIES } from '../lib/games';
 import { levelFromXp } from '../lib/progression';
 import { useStore } from '../store/AppStore';
 import { PlayerName } from './Cosmetics';
+import { useFriends } from '../lib/friends';
 import EffectsLayer from './EffectsLayer';
 import AuthModal, { SetPasswordModal } from './AuthModal';
 import SearchBox from './SearchBox';
@@ -44,12 +45,15 @@ function UserMenu() {
     return () => document.removeEventListener('mousedown', close);
   }, []);
   const lvl = levelFromXp(data.xp);
+  const friends = useFriends();
+  const requests = friends.incoming.length;
   return (
     <div ref={ref} className="relative">
       <button onClick={() => setOpen((o) => !o)} className="flex items-center gap-2 rounded-full p-0.5 pr-1 transition hover:bg-surface2 sm:pr-3" aria-haspopup="menu" aria-expanded={open}>
         <div className="relative">
           <AvatarBubble avatar={data.avatar} size={36} />
           <span className="absolute -bottom-1 -right-1 rounded-full bg-gradient-to-r from-neon-purple to-neon-blue px-1.5 text-[10px] font-extrabold text-white ring-2 ring-bg">{lvl}</span>
+          {requests > 0 && <span className="absolute -right-1 -top-1 h-3 w-3 rounded-full bg-rose-500 ring-2 ring-bg" aria-label={`${requests} friend requests`} />}
         </div>
         <PlayerName name={data.username} avatar={data.avatar} className="hidden max-w-[130px] text-sm font-semibold sm:inline-flex" />
       </button>
@@ -67,6 +71,7 @@ function UserMenu() {
           {[
             ['/profile', '👤 Profile'],
             ['/profile#achievements', '🏅 Achievements'],
+            ['/friends', `👥 Friends${requests ? ` (${requests} new)` : ''}`],
             ['/leaderboard', '🏆 Leaderboards'],
           ].map(([to, label]) => (
             <Link key={to} to={to} onClick={() => setOpen(false)} className="block rounded-lg px-3 py-2 text-sm hover:bg-surface2" role="menuitem">

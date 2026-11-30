@@ -81,3 +81,8 @@ The app uses relative asset paths and hash routing (`/#/game/snake`), so it work
 - **🤖 Practice vs ghosts** works offline for everyone: six ghosts from 30 to 110 WPM.
 - Leaderboard → **🏁 Race Elo**; your race rating is also on your profile.
 - After pulling this update, **run `supabase/schema.sql` again** (safe to re-run).
+
+### Friends & seasons
+
+- **👥 Friends** (user menu → Friends): add players by username, accept requests, and switch any leaderboard to **Friends**. Click a name on a leaderboard to open their public profile (`#/u/<username>`). Needs the updated `supabase/schema.sql`.
+- **❄️ Winter Season** (30 Nov – 10 Jan every year): limited shop items. Bought items are kept forever.

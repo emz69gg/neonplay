@@ -13,6 +13,9 @@ import {
   RARITY_PRICE,
   RARITY_STYLE,
   SPIN_PRIZES,
+  SEASONS,
+  available,
+  seasonEnds,
   THEMES,
   type Item,
   type Kind,
@@ -41,6 +44,7 @@ const KINDS_OF: Record<Exclude<ShopCategory, 'featured'>, Kind[]> = {
 const EFFECT_ICON: Record<string, string> = {
   'trail:sparkle': '✨', 'trail:neon': '〰️', 'trail:stars': '🌟', 'trail:rainbow': '🌈', 'trail:comet': '☄️',
   'win:confetti': '🎊', 'win:fireworks': '🎆', 'win:coinrain': '💰', 'win:victory': '🏆', 'win:supernova': '💥',
+  'trail:snow': '❄️', 'win:blizzard': '🌨️', 'coin:flakes': '💠',
   'coin:sparkle': '🪙', 'coin:gems': '💎', 'coin:stars': '⭐', 'coin:hearts': '💖', 'coin:neon': '🔆',
 };
 
@@ -110,6 +114,7 @@ function ItemCard({ item, deal = false }: { item: Item; deal?: boolean }) {
     : data.fx[item.kind as 'trail'] === item.key;
   const canUnequip = equipped && !['emoji', 'color', 'theme'].includes(item.kind);
   const affordable = data.coins >= price;
+  const inSeason = available(item);
   const previewable = ['trail', 'win', 'coin'].includes(item.kind);
 
   const buy = () => {
@@ -134,6 +139,7 @@ function ItemCard({ item, deal = false }: { item: Item; deal?: boolean }) {
       <div className="flex items-center justify-between gap-1">
         <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${r.chip}`}>{r.label}</span>
         {deal && !have && <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-400">−{FEATURED_DISCOUNT * 100}%</span>}
+        {item.season && !have && <span className="rounded-md bg-sky-400/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">{SEASONS[item.season].icon} LIMITED</span>}
         {have && <span className="text-[10px] font-bold uppercase text-emerald-400">{equipped ? '✓ Equipped' : 'Owned'}</span>}
       </div>
       <div className="relative my-3 grid min-h-[84px] place-items-center px-2">
@@ -145,7 +151,11 @@ function ItemCard({ item, deal = false }: { item: Item; deal?: boolean }) {
         <p className="mt-1 line-clamp-2 min-h-[2.5em] text-xs text-muted">{item.desc}</p>
       </div>
       <div className="mt-3 flex gap-1.5">
-        {!have ? (
+        {!have && !inSeason ? (
+          <button className="btn-ghost min-w-0 flex-1 !px-2 !py-2 text-xs opacity-70" disabled>
+            Returns next winter
+          </button>
+        ) : !have ? (
           <button className={`min-w-0 flex-1 !px-2 !py-2 text-sm ${affordable ? 'btn-primary' : 'btn-ghost opacity-80'}`} onClick={buy} aria-label={`Buy ${item.name} for ${price} coins`}>
             <Coin /> {price.toLocaleString()}
             {deal && price < item.price && <s className="ml-1 text-[11px] opacity-60">{item.price.toLocaleString()}</s>}
@@ -330,6 +340,23 @@ export default function Shop() {
               </div>
             </section>
           </div>
+          {ITEMS.some((i) => i.season === 'winter' && available(i)) && (
+            <section className="card relative overflow-hidden p-5" style={{ background: 'linear-gradient(135deg, rgba(14,165,233,.16), rgba(99,102,241,.12))' }}>
+              <div className="pointer-events-none absolute inset-0 opacity-60" style={{ background: 'radial-gradient(2px 2px at 10% 20%,#fff,transparent), radial-gradient(1.5px 1.5px at 30% 70%,#fff,transparent), radial-gradient(2px 2px at 55% 25%,#fff,transparent), radial-gradient(1.5px 1.5px at 80% 60%,#fff,transparent), radial-gradient(2px 2px at 92% 15%,#fff,transparent)' }} />
+              <div className="relative flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="font-display text-xl font-bold">❄️ {SEASONS.winter.name}</h2>
+                <span className="text-sm text-muted">
+                  Limited items · ends in <b className="text-fg">{Math.max(1, Math.ceil((seasonEnds('winter').getTime() - now) / 86400000))} days</b>
+                </span>
+              </div>
+              <p className="relative text-sm text-muted">Only for sale until 10 January. Anything you buy is yours to keep forever.</p>
+              <div className="relative mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {ITEMS.filter((i) => i.season === 'winter').map((i) => (
+                  <ItemCard key={i.id} item={i} />
+                ))}
+              </div>
+            </section>
+          )}
           <section>
             <h2 className="mb-3 font-display text-xl font-bold">How to earn coins</h2>
             <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">

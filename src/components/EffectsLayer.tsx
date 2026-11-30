@@ -15,7 +15,7 @@ interface P {
   max: number;
   size: number;
   color: string;
-  shape: 'star' | 'dot' | 'rect' | 'coin' | 'gem' | 'heart' | 'ring' | 'text';
+  shape: 'star' | 'dot' | 'rect' | 'coin' | 'gem' | 'heart' | 'ring' | 'text' | 'flake';
   rot?: number;
   vr?: number;
   g?: number; // gravity
@@ -37,6 +37,17 @@ function star(ctx: CanvasRenderingContext2D, r: number, points = 4) {
   }
   ctx.closePath();
   ctx.fill();
+}
+function flake(ctx: CanvasRenderingContext2D, r: number) {
+  ctx.lineWidth = Math.max(1, r / 4);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (let i = 0; i < 3; i++) {
+    const a = (i * Math.PI) / 3;
+    ctx.moveTo(-Math.cos(a) * r, -Math.sin(a) * r);
+    ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  ctx.stroke();
 }
 function heart(ctx: CanvasRenderingContext2D, s: number) {
   ctx.beginPath();
@@ -111,6 +122,8 @@ export default function EffectsLayer() {
         parts.push({ x, y, vx: rnd(-40, 40), vy: rnd(-40, 40), life: 0.9, max: 0.9, size: rnd(3, 7), color: `hsl(${rnd(0, 360)},95%,70%)`, shape: 'star', rot: rnd(0, 6), vr: rnd(-4, 4) });
       if (kind === 'rainbow' && Math.random() < 0.4)
         parts.push({ x, y, vx: rnd(-15, 15), vy: rnd(10, 40), life: 0.7, max: 0.7, size: rnd(2, 3), color: `hsl(${hue},95%,65%)`, shape: 'dot' });
+      if (kind === 'snow' && Math.random() < 0.7)
+        parts.push({ x: x + rnd(-8, 8), y: y + rnd(-8, 8), vx: rnd(-15, 15), vy: rnd(20, 60), life: 1.4, max: 1.4, size: rnd(3, 6), color: pick(['#ffffff', '#e0f2fe', '#bae6fd']), shape: 'flake', rot: rnd(0, 6), vr: rnd(-2, 2) });
       if (kind === 'comet') {
         for (let i = 0; i < 2; i++)
           parts.push({ x: x + rnd(-3, 3), y: y + rnd(-3, 3), vx: rnd(-25, 25), vy: rnd(-25, 25), life: 0.7, max: 0.7, size: rnd(3, 8), color: pick(['#fde68a', '#fb923c', '#f472b6', '#fff']), shape: 'dot' });
@@ -150,6 +163,14 @@ export default function EffectsLayer() {
           parts.push({ x: cx, y: cy, vx: Math.cos(a) * rnd(150, 420), vy: Math.sin(a) * rnd(80, 260), life: 1.4, max: 1.4, size: rnd(3, 7), color: pick(['#fde68a', `rgb(${accent()})`, '#22d3ee']), shape: 'star', rot: 0, vr: rnd(-6, 6) });
         }
       }
+      if (kind === 'blizzard') {
+        for (let i = 0; i < 220; i++) {
+          const a = rnd(0, Math.PI * 2);
+          const sp = rnd(80, 600);
+          parts.push({ x: cx, y: cy, vx: Math.cos(a) * sp + 120, vy: Math.sin(a) * sp, g: 40, life: rnd(1.6, 3), max: 3, size: rnd(3, 9), color: pick(['#ffffff', '#e0f2fe', '#bae6fd', '#a5f3fc']), shape: 'flake', rot: rnd(0, 6), vr: rnd(-4, 4) });
+        }
+        for (let i = 0; i < 120; i++) parts.push({ x: rnd(-100, W()), y: rnd(-H() * 0.5, 0), vx: rnd(60, 160), vy: rnd(120, 260), life: 3.2, max: 3.2, size: rnd(2, 5), color: '#ffffff', shape: 'flake', rot: rnd(0, 6), vr: rnd(-3, 3) });
+      }
       if (kind === 'supernova') {
         for (let r = 0; r < 3; r++) parts.push({ x: cx, y: cy, vx: 0, vy: 0, life: 1.4, max: 1.4, size: 10, color: pick(['#f0abfc', '#67e8f9', '#fde68a']), shape: 'ring', delay: r * 0.18 });
         for (let i = 0; i < 140; i++) {
@@ -166,8 +187,8 @@ export default function EffectsLayer() {
       const tx = target ? target.left + target.width / 2 : W() - 120;
       const ty = target ? target.top + target.height / 2 : 30;
       const n = Math.min(16, Math.max(4, Math.round(amount / 15)));
-      const shape: P['shape'] = kind === 'gems' ? 'gem' : kind === 'stars' ? 'star' : kind === 'hearts' ? 'heart' : 'coin';
-      const color = kind === 'gems' ? '#67e8f9' : kind === 'stars' ? '#fde047' : kind === 'hearts' ? '#f472b6' : kind === 'neon' ? `rgb(${accent()})` : '#fbbf24';
+      const shape: P['shape'] = kind === 'gems' ? 'gem' : kind === 'stars' ? 'star' : kind === 'hearts' ? 'heart' : kind === 'flakes' ? 'flake' : 'coin';
+      const color = kind === 'flakes' ? '#e0f2fe' : kind === 'gems' ? '#67e8f9' : kind === 'stars' ? '#fde047' : kind === 'hearts' ? '#f472b6' : kind === 'neon' ? `rgb(${accent()})` : '#fbbf24';
       for (let i = 0; i < n; i++) {
         const a = rnd(0, Math.PI * 2);
         parts.push({ x: W() / 2 + rnd(-30, 30), y: H() * 0.55 + rnd(-30, 30), vx: Math.cos(a) * rnd(150, 300), vy: Math.sin(a) * rnd(150, 300), life: 1.6, max: 1.6, size: rnd(7, 11), color, shape, tx, ty, delay: i * 0.04, rot: 0, vr: rnd(-3, 3) });
@@ -227,6 +248,10 @@ export default function EffectsLayer() {
           break;
         case 'heart':
           heart(ctx, p.size);
+          break;
+        case 'flake':
+          ctx.strokeStyle = p.color;
+          flake(ctx, p.size);
           break;
         case 'ring': {
           const r = (1 - k) * Math.max(W(), H()) * 0.6;

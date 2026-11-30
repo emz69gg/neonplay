@@ -830,4 +830,91 @@ begin
   end loop;
 end $$;
 
+
+-- ---------------------------------------------------------------------
+-- 5. Friends
+-- ---------------------------------------------------------------------
+create table if not exists public.friendships (
+  id uuid primary key default gen_random_uuid(),
+  requester uuid not null references auth.users (id) on delete cascade,
+  addressee uuid not null references auth.users (id) on delete cascade,
+  status text not null default 'pending' check (status in ('pending', 'accepted')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (requester <> addressee)
+);
+create unique index if not exists friendships_pair_idx on public.friendships (least(requester, addressee), greatest(requester, addressee));
+create index if not exists friendships_addressee_idx on public.friendships (addressee);
+alter table public.friendships enable row level security;
+grant select on public.friendships to authenticated;
+drop policy if exists "see your own friendships" on public.friendships;
+create policy "see your own friendships" on public.friendships for select to authenticated using (auth.uid() = requester or auth.uid() = addressee);
+
+-- send a request by username; if they already asked you, this accepts it
+create or replace function public.friend_request(p_username text)
+returns public.friendships language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); other uuid; f public.friendships;
+begin
+  if uid is null then raise exception 'Log in to add friends'; end if;
+  select id into other from public.profiles where lower(username) = lower(trim(p_username));
+  if other is null then raise exception 'No player called "%"', trim(p_username); end if;
+  if other = uid then raise exception 'That''s you!'; end if;
+  select * into f from public.friendships where least(requester, addressee) = least(uid, other) and greatest(requester, addressee) = greatest(uid, other) for update;
+  if found then
+    if f.status = 'pending' and f.addressee = uid then
+      update public.friendships set status = 'accepted', updated_at = now() where id = f.id returning * into f;
+    end if;
+    return f;
+  end if;
+  if (select count(*) from public.friendships where requester = uid or addressee = uid) >= 200 then raise exception 'Friend list is full (200)'; end if;
+  insert into public.friendships (requester, addressee) values (uid, other) returning * into f;
+  return f;
+end $$;
+
+create or replace function public.friend_respond(p_id uuid, p_accept boolean)
+returns public.friendships language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); f public.friendships;
+begin
+  select * into f from public.friendships where id = p_id and addressee = uid and status = 'pending' for update;
+  if not found then raise exception 'That request is no longer there'; end if;
+  if p_accept then
+    update public.friendships set status = 'accepted', updated_at = now() where id = p_id returning * into f;
+  else
+    delete from public.friendships where id = p_id;
+    f.status := 'declined';
+  end if;
+  return f;
+end $$;
+
+create or replace function public.friend_remove(p_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.friendships where id = p_id and (requester = auth.uid() or addressee = auth.uid());
+end $$;
+
+-- your friends and requests, with their public profile details
+drop function if exists public.my_friends();
+create or replace function public.my_friends()
+returns table (id uuid, friend uuid, status text, outgoing boolean, username text, avatar jsonb, xp integer, level integer, last_seen timestamptz, chess_rating integer, race_rating integer)
+language sql stable security definer set search_path = public as $$
+  select f.id,
+         case when f.requester = auth.uid() then f.addressee else f.requester end,
+         f.status,
+         f.requester = auth.uid(),
+         p.username, p.avatar, p.xp, p.level, p.updated_at, p.chess_rating, p.race_rating
+  from public.friendships f
+  join public.profiles p on p.id = case when f.requester = auth.uid() then f.addressee else f.requester end
+  where f.requester = auth.uid() or f.addressee = auth.uid()
+  order by f.status, p.updated_at desc
+$$;
+
+do $$
+declare f text;
+begin
+  foreach f in array array['friend_request(text)', 'friend_respond(uuid, boolean)', 'friend_remove(uuid)', 'my_friends()'] loop
+    execute format('revoke all on function public.%s from public, anon', f);
+    execute format('grant execute on function public.%s to authenticated', f);
+  end loop;
+end $$;
+
 notify pgrst, 'reload schema';

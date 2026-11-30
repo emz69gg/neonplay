@@ -1,5 +1,5 @@
 import { emitFx } from '../lib/fx';
-import { ITEM_MAP, KIND_INFO, owns, priceOf, randomUnowned, RARITY_PRICE, RARITY_STYLE, rollSpin, SPIN_PRIZES, type Item, type Kind, type SpinPrize } from '../lib/cosmetics';
+import { available, ITEM_MAP, KIND_INFO, owns, priceOf, randomUnowned, RARITY_PRICE, RARITY_STYLE, rollSpin, SPIN_PRIZES, type Item, type Kind, type SpinPrize } from '../lib/cosmetics';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as backend from '../lib/backend';
 import { GAME_MAP, isBetter, todayKey } from '../lib/games';
@@ -433,6 +433,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const item = ITEM_MAP[id];
       if (!item) return { ok: false, error: 'That item doesn’t exist' };
       if (owns(d.unlocks, id)) return { ok: true };
+      if (!available(item)) return { ok: false, error: 'This seasonal item returns next season' };
       const price = priceOf(item);
       if (d.coins < price) {
         playSound('error');

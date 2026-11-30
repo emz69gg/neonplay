@@ -44,6 +44,8 @@ export interface Item {
   price: number;
   desc: string;
   icon?: string;
+  /** limited-time items can only be bought during their season */
+  season?: 'winter';
 }
 
 const it = (kind: Kind, key: string, name: string, rarity: Rarity, desc: string, icon?: string, free = false): Item => ({
@@ -94,6 +96,7 @@ export const BACKGROUNDS: Record<string, string> = {
   aurora: 'radial-gradient(ellipse at 20% 0%,rgba(52,211,153,.7),transparent 55%), radial-gradient(ellipse at 80% 10%,rgba(139,92,246,.75),transparent 55%), radial-gradient(ellipse at 50% 120%,rgba(34,211,238,.5),transparent 60%), #070b1a',
   starfield: 'radial-gradient(1.5px 1.5px at 10% 20%,#fff,transparent), radial-gradient(1px 1px at 30% 70%,#fff,transparent), radial-gradient(1.5px 1.5px at 55% 35%,#fde68a,transparent), radial-gradient(1px 1px at 70% 80%,#fff,transparent), radial-gradient(1.5px 1.5px at 85% 15%,#a5f3fc,transparent), radial-gradient(1px 1px at 92% 60%,#fff,transparent), radial-gradient(1px 1px at 45% 90%,#f0abfc,transparent), linear-gradient(180deg,#05010f,#1e1b4b)',
   nebula: 'radial-gradient(ellipse at 30% 40%,rgba(236,72,153,.65),transparent 50%), radial-gradient(ellipse at 70% 60%,rgba(59,130,246,.6),transparent 50%), radial-gradient(1.5px 1.5px at 20% 80%,#fff,transparent), radial-gradient(1px 1px at 80% 20%,#fff,transparent), radial-gradient(1.5px 1.5px at 60% 15%,#fff,transparent), #090616',
+  snowfall: 'radial-gradient(2px 2px at 12% 18%,#fff,transparent), radial-gradient(1.5px 1.5px at 28% 62%,#e0f2fe,transparent), radial-gradient(2px 2px at 44% 30%,#fff,transparent), radial-gradient(1.5px 1.5px at 58% 76%,#fff,transparent), radial-gradient(2px 2px at 71% 22%,#e0f2fe,transparent), radial-gradient(1.5px 1.5px at 86% 55%,#fff,transparent), radial-gradient(2px 2px at 93% 85%,#fff,transparent), radial-gradient(1.5px 1.5px at 6% 80%,#fff,transparent), linear-gradient(180deg,#0b1a3a 0%,#1e3a8a 70%,#e0f2fe 100%)',
   galaxy: 'conic-gradient(from 200deg at 50% 50%,#1e1b4b,#7e22ce,#db2777,#f59e0b,#22d3ee,#1e1b4b)',
 };
 
@@ -104,6 +107,7 @@ export const THEMES: Record<string, { purple: string; blue: string; cyan: string
   sakura: { purple: '236 72 153', blue: '244 114 182', cyan: '251 207 232', pink: '217 70 239', swatch: ['#ec4899', '#f472b6', '#fbcfe8'] },
   toxic: { purple: '132 204 22', blue: '16 185 129', cyan: '190 242 100', pink: '34 197 94', swatch: ['#84cc16', '#10b981', '#bef264'] },
   sunset: { purple: '249 115 22', blue: '239 68 68', cyan: '251 191 36', pink: '236 72 153', swatch: ['#f97316', '#ef4444', '#fbbf24'] },
+  frost: { purple: '56 189 248', blue: '99 102 241', cyan: '224 242 254', pink: '165 180 252', swatch: ['#38bdf8', '#6366f1', '#e0f2fe'] },
   royal: { purple: '234 179 8', blue: '168 85 247', cyan: '253 224 71', pink: '217 119 6', swatch: ['#eab308', '#a855f7', '#fde047'] },
 };
 
@@ -208,6 +212,39 @@ export const ITEMS: Item[] = [
   it('theme', 'royal', 'Royal Gold', 'mythic', 'Gold and violet.'),
 ];
 
+/* ---------------- Seasons ---------------- */
+export const SEASONS = {
+  // every year from 30 Nov to 10 Jan
+  winter: { name: 'Winter Season', icon: '❄️', from: [11, 30] as [number, number], to: [1, 10] as [number, number] },
+};
+export function seasonActive(season: keyof typeof SEASONS, now = new Date()) {
+  const s = SEASONS[season];
+  const md = (now.getMonth() + 1) * 100 + now.getDate();
+  const from = s.from[0] * 100 + s.from[1];
+  const to = s.to[0] * 100 + s.to[1];
+  return from <= to ? md >= from && md <= to : md >= from || md <= to;
+}
+/** When the current (or next) season ends, as a Date at local midnight. */
+export function seasonEnds(season: keyof typeof SEASONS, now = new Date()) {
+  const s = SEASONS[season];
+  let y = now.getFullYear();
+  if (now.getMonth() + 1 > s.to[0] || (now.getMonth() + 1 === s.to[0] && now.getDate() > s.to[1])) y++;
+  return new Date(y, s.to[0] - 1, s.to[1] + 1);
+}
+export const available = (i: Item, now = new Date()) => !i.season || seasonActive(i.season, now);
+
+const winter = (it2: Item): Item => ({ ...it2, season: 'winter' });
+ITEMS.push(
+  winter(it('badge', 'snowflake', 'Snowflake', 'common', 'A frosty badge for the season.', '❄️')),
+  winter(it('pet', 'snowman', 'Frosty', 'rare', 'A little snowman that wobbles beside you.', '⛄')),
+  winter(it('trail', 'snow', 'Snowfall', 'rare', 'Snowflakes drift behind your cursor.')),
+  winter(it('coin', 'flakes', 'Ice Crystals', 'rare', 'Earn glittering ice crystals.')),
+  winter(it('frame', 'frost', 'Frostbite', 'epic', 'An icy ring with frozen crystals.')),
+  winter(it('bg', 'snowfall', 'Snowy Night', 'epic', 'Snow falling over a midnight city.')),
+  winter(it('theme', 'frost', 'Frost', 'epic', 'Icy blues and whites across the site.')),
+  winter(it('win', 'blizzard', 'Blizzard', 'legendary', 'A swirling storm of snow when you win.')),
+);
+
 export const ITEM_MAP: Record<string, Item> = Object.fromEntries(ITEMS.map((i) => [i.id, i]));
 export const itemsOfKind = (k: Kind) => ITEMS.filter((i) => i.kind === k);
 
@@ -220,7 +257,7 @@ export function owns(unlocks: string[], id: string) {
 export const FEATURED_DISCOUNT = 0.25;
 export function featuredItems(date = todayKey()): Item[] {
   const rand = seededRandom(hashString('shop' + date));
-  const pool = ITEMS.filter((i) => i.price > 0);
+  const pool = ITEMS.filter((i) => i.price > 0 && !i.season);
   const out: Item[] = [];
   // at least one epic-or-better deal each day
   const premium = pool.filter((i) => ['epic', 'legendary', 'mythic'].includes(i.rarity));
@@ -267,6 +304,6 @@ export function rollSpin(rand = Math.random): number {
 }
 /** A random unowned item of a rarity (or null if you own them all → coins instead). */
 export function randomUnowned(unlocks: string[], rarity: Rarity, rand = Math.random): Item | null {
-  const pool = ITEMS.filter((i) => i.rarity === rarity && i.price > 0 && !unlocks.includes(i.id));
+  const pool = ITEMS.filter((i) => i.rarity === rarity && i.price > 0 && available(i) && !unlocks.includes(i.id));
   return pool.length ? pool[Math.floor(rand() * pool.length)] : null;
 }
