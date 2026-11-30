@@ -539,4 +539,295 @@ begin
 end $$;
 
 -- refresh the API's view of the database so the website sees the changes immediately
+
+-- ---------------------------------------------------------------------
+-- 4. Typing Race (ranked 1v1)
+-- ---------------------------------------------------------------------
+alter table public.profiles add column if not exists race_rating integer not null default 1200;
+alter table public.profiles add column if not exists race_peak integer not null default 1200;
+alter table public.profiles add column if not exists race_games integer not null default 0;
+alter table public.profiles add column if not exists race_wins integer not null default 0;
+alter table public.profiles add column if not exists race_losses integer not null default 0;
+alter table public.profiles add column if not exists race_draws integer not null default 0;
+alter table public.profiles add column if not exists race_best_wpm integer not null default 0;
+create index if not exists profiles_race_rating_idx on public.profiles (race_rating desc) where race_games > 0;
+
+create table if not exists public.race_games (
+  id uuid primary key default gen_random_uuid(),
+  code text unique not null,
+  is_private boolean not null default false,
+  rated boolean not null default true,
+  rating_done boolean not null default false,
+  status text not null default 'waiting' check (status in ('waiting', 'active', 'finished', 'cancelled')),
+  created_by uuid not null references auth.users (id) on delete cascade,
+  p1 uuid references auth.users (id) on delete set null,
+  p2 uuid references auth.users (id) on delete set null,
+  p1_name text,
+  p2_name text,
+  p1_avatar jsonb,
+  p2_avatar jsonb,
+  p1_rating integer,
+  p2_rating integer,
+  p1_delta integer,
+  p2_delta integer,
+  passage integer not null,
+  passage_len integer not null check (passage_len between 20 and 1000),
+  start_at timestamptz,
+  p1_progress integer not null default 0,
+  p2_progress integer not null default 0,
+  p1_errors integer not null default 0,
+  p2_errors integer not null default 0,
+  p1_finish_ms integer,
+  p2_finish_ms integer,
+  p1_seen_at timestamptz,
+  p2_seen_at timestamptz,
+  winner text check (winner in ('p1', 'p2', 'draw')),
+  result_reason text,
+  seen_at timestamptz not null default now(),
+  rematch_id uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists race_games_waiting_idx on public.race_games (status, is_private, created_at);
+create index if not exists race_games_p1_idx on public.race_games (p1);
+create index if not exists race_games_p2_idx on public.race_games (p2);
+alter table public.race_games enable row level security;
+grant select on public.race_games to authenticated;
+drop policy if exists "racers can read their races" on public.race_games;
+create policy "racers can read their races" on public.race_games
+  for select to authenticated using (auth.uid() = p1 or auth.uid() = p2 or auth.uid() = created_by);
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+     and not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'race_games') then
+    alter publication supabase_realtime add table public.race_games;
+  end if;
+end $$;
+
+create or replace function public.race_rating_of(uid uuid)
+returns integer language sql stable security definer set search_path = public as $$
+  select coalesce((select race_rating from public.profiles where id = uid), 1200)
+$$;
+
+create or replace function public.race_create(p_private boolean, p_rated boolean, p_name text, p_avatar jsonb, p_passage integer, p_len integer)
+returns public.race_games language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); g public.race_games;
+begin
+  if uid is null then raise exception 'Log in to race online'; end if;
+  insert into public.race_games (code, is_private, rated, created_by, p1, p1_name, p1_avatar, p1_rating, passage, passage_len, seen_at, updated_at)
+  values (upper(substr(md5(gen_random_uuid()::text), 1, 6)), coalesce(p_private, false), coalesce(p_rated, true), uid, uid, left(p_name, 16), p_avatar,
+          public.race_rating_of(uid), greatest(0, p_passage), p_len, now(), now())
+  returning * into g;
+  return g;
+end $$;
+
+-- second player takes the seat; the race starts 5 seconds later (server clock)
+create or replace function public.race_take_seat(p_id uuid, uid uuid, p_name text, p_avatar jsonb)
+returns public.race_games language plpgsql security definer set search_path = public as $$
+declare r public.race_games;
+begin
+  update public.race_games set p2 = uid, p2_name = left(p_name, 16), p2_avatar = p_avatar, p2_rating = public.race_rating_of(uid),
+    status = 'active', start_at = now() + interval '5 seconds', p1_seen_at = now(), p2_seen_at = now(), updated_at = now()
+  where id = p_id returning * into r;
+  return r;
+end $$;
+
+create or replace function public.race_finish(p_id uuid, p_winner text, p_reason text)
+returns public.race_games language plpgsql security definer set search_path = public as $$
+declare
+  r public.race_games;
+  r1 integer; r2 integer; g1 integer; g2 integer;
+  e1 double precision; s1 double precision; k1 integer; k2 integer; d1 integer; d2 integer;
+  w1 integer; w2 integer;
+begin
+  update public.race_games set status = 'finished', winner = p_winner, result_reason = p_reason, updated_at = now()
+   where id = p_id and status = 'active' returning * into r;
+  if not found then
+    select * into r from public.race_games where id = p_id;
+    return r;
+  end if;
+  -- best WPM for each finisher
+  w1 := case when r.p1_finish_ms > 0 then round((r.passage_len / 5.0) / (r.p1_finish_ms / 60000.0)) end;
+  w2 := case when r.p2_finish_ms > 0 then round((r.passage_len / 5.0) / (r.p2_finish_ms / 60000.0)) end;
+  if w1 is not null then update public.profiles set race_best_wpm = greatest(race_best_wpm, least(w1, 300)) where id = r.p1; end if;
+  if w2 is not null then update public.profiles set race_best_wpm = greatest(race_best_wpm, least(w2, 300)) where id = r.p2; end if;
+  -- races where nobody really typed don't count
+  if r.rated and not r.rating_done and r.p1 is not null and r.p2 is not null and greatest(r.p1_progress, r.p2_progress) >= 10 then
+    select race_rating, race_games into r1, g1 from public.profiles where id = r.p1 for update;
+    select race_rating, race_games into r2, g2 from public.profiles where id = r.p2 for update;
+    r1 := coalesce(r1, 1200); r2 := coalesce(r2, 1200); g1 := coalesce(g1, 0); g2 := coalesce(g2, 0);
+    e1 := 1.0 / (1.0 + power(10.0, (r2 - r1) / 400.0));
+    s1 := case when p_winner = 'p1' then 1.0 when p_winner = 'p2' then 0.0 else 0.5 end;
+    k1 := case when g1 < 30 then 40 else 20 end;
+    k2 := case when g2 < 30 then 40 else 20 end;
+    d1 := round(k1 * (s1 - e1));
+    d2 := round(k2 * ((1 - s1) - (1 - e1)));
+    update public.profiles set race_rating = greatest(100, race_rating + d1), race_peak = greatest(race_peak, race_rating + d1), race_games = race_games + 1,
+      race_wins = race_wins + (case when s1 = 1 then 1 else 0 end), race_losses = race_losses + (case when s1 = 0 then 1 else 0 end),
+      race_draws = race_draws + (case when s1 = 0.5 then 1 else 0 end) where id = r.p1;
+    update public.profiles set race_rating = greatest(100, race_rating + d2), race_peak = greatest(race_peak, race_rating + d2), race_games = race_games + 1,
+      race_wins = race_wins + (case when s1 = 0 then 1 else 0 end), race_losses = race_losses + (case when s1 = 1 then 1 else 0 end),
+      race_draws = race_draws + (case when s1 = 0.5 then 1 else 0 end) where id = r.p2;
+    update public.race_games set rating_done = true, p1_delta = d1, p2_delta = d2 where id = p_id returning * into r;
+  end if;
+  return r;
+end $$;
+
+create or replace function public.race_find_match(p_name text, p_avatar jsonb, p_passage integer, p_len integer)
+returns public.race_games language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); g public.race_games;
+begin
+  if uid is null then raise exception 'Log in to race online'; end if;
+  select * into g from public.race_games
+   where status = 'waiting' and not is_private and created_by <> uid and seen_at > now() - interval '20 seconds'
+   order by abs(coalesce(p1_rating, 1200) - public.race_rating_of(uid)), created_at
+   limit 1 for update skip locked;
+  if found then return public.race_take_seat(g.id, uid, p_name, p_avatar); end if;
+  select * into g from public.race_games where status = 'waiting' and not is_private and created_by = uid order by created_at desc limit 1 for update;
+  if found then
+    update public.race_games set seen_at = now(), updated_at = now() where id = g.id returning * into g;
+    return g;
+  end if;
+  return public.race_create(false, true, p_name, p_avatar, p_passage, p_len);
+end $$;
+
+create or replace function public.race_new_private(p_name text, p_avatar jsonb, p_passage integer, p_len integer)
+returns public.race_games language plpgsql security definer set search_path = public as $$
+begin
+  return public.race_create(true, false, p_name, p_avatar, p_passage, p_len);
+end $$;
+
+create or replace function public.race_join(p_code text, p_name text, p_avatar jsonb)
+returns public.race_games language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); g public.race_games;
+begin
+  if uid is null then raise exception 'Log in to race online'; end if;
+  select * into g from public.race_games where code = upper(trim(p_code)) for update;
+  if not found then raise exception 'Race not found — check the code'; end if;
+  if g.p1 = uid or g.p2 = uid then return g; end if;
+  if g.status = 'cancelled' then raise exception 'That invite was cancelled'; end if;
+  if g.status <> 'waiting' then raise exception 'That race has already started or ended'; end if;
+  return public.race_take_seat(g.id, uid, p_name, p_avatar);
+end $$;
+
+create or replace function public.race_heartbeat(p_id uuid)
+returns public.race_games language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); g public.race_games;
+begin
+  update public.race_games set seen_at = now(), updated_at = now() where id = p_id and created_by = uid and status = 'waiting' returning * into g;
+  if not found then select * into g from public.race_games where id = p_id and (p1 = uid or p2 = uid or created_by = uid); end if;
+  return g;
+end $$;
+
+-- typing progress: only goes up, can't outrun ~300 WPM, and the first to finish wins
+create or replace function public.race_progress(p_id uuid, p_chars integer, p_errors integer)
+returns public.race_games language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  g public.race_games;
+  me text;
+  elapsed double precision;
+  allowed integer;
+  c integer;
+begin
+  select * into g from public.race_games where id = p_id for update;
+  if not found then raise exception 'Race not found'; end if;
+  me := case when g.p1 = uid then 'p1' when g.p2 = uid then 'p2' end;
+  if me is null then raise exception 'You are not in this race'; end if;
+  if g.status <> 'active' then return g; end if;
+  elapsed := extract(epoch from (now() - g.start_at));
+  if elapsed < 0 then return g; end if;
+  allowed := ceil(elapsed * 25) + 3;
+  c := least(greatest(p_chars, 0), g.passage_len, allowed);
+  if me = 'p1' then
+    update public.race_games set p1_progress = greatest(p1_progress, c), p1_errors = greatest(p1_errors, least(p_errors, 9999)), p1_seen_at = now(),
+      p1_finish_ms = case when p1_finish_ms is null and greatest(p1_progress, c) >= passage_len then round(elapsed * 1000) else p1_finish_ms end,
+      updated_at = now() where id = p_id returning * into g;
+  else
+    update public.race_games set p2_progress = greatest(p2_progress, c), p2_errors = greatest(p2_errors, least(p_errors, 9999)), p2_seen_at = now(),
+      p2_finish_ms = case when p2_finish_ms is null and greatest(p2_progress, c) >= passage_len then round(elapsed * 1000) else p2_finish_ms end,
+      updated_at = now() where id = p_id returning * into g;
+  end if;
+  if g.p1_finish_ms is not null or g.p2_finish_ms is not null then
+    return public.race_finish(p_id,
+      case when g.p2_finish_ms is null or (g.p1_finish_ms is not null and g.p1_finish_ms < g.p2_finish_ms) then 'p1'
+           when g.p1_finish_ms is null or g.p2_finish_ms < g.p1_finish_ms then 'p2' else 'draw' end, 'finished');
+  end if;
+  return g;
+end $$;
+
+-- after 90 s the one further along wins; an opponent silent for 15 s forfeits
+create or replace function public.race_claim(p_id uuid)
+returns public.race_games language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); g public.race_games; me text;
+begin
+  select * into g from public.race_games where id = p_id for update;
+  me := case when g.p1 = uid then 'p1' when g.p2 = uid then 'p2' end;
+  if me is null then raise exception 'You are not in this race'; end if;
+  if g.status <> 'active' then return g; end if;
+  if now() > g.start_at + interval '90 seconds' then
+    return public.race_finish(p_id, case when g.p1_progress > g.p2_progress then 'p1' when g.p2_progress > g.p1_progress then 'p2' else 'draw' end, 'time');
+  end if;
+  if now() > g.start_at + interval '5 seconds' then
+    if me = 'p1' and g.p2_seen_at < now() - interval '15 seconds' then return public.race_finish(p_id, 'p1', 'abandoned'); end if;
+    if me = 'p2' and g.p1_seen_at < now() - interval '15 seconds' then return public.race_finish(p_id, 'p2', 'abandoned'); end if;
+  end if;
+  return g;
+end $$;
+
+create or replace function public.race_leave(p_id uuid)
+returns public.race_games language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); g public.race_games;
+begin
+  select * into g from public.race_games where id = p_id for update;
+  if not found then raise exception 'Race not found'; end if;
+  if g.status = 'waiting' and g.created_by = uid then
+    update public.race_games set status = 'cancelled', updated_at = now() where id = p_id returning * into g;
+    return g;
+  end if;
+  if g.status = 'active' and (g.p1 = uid or g.p2 = uid) then
+    return public.race_finish(p_id, case when g.p1 = uid then 'p2' else 'p1' end, 'left');
+  end if;
+  return g;
+end $$;
+
+create or replace function public.race_rematch(p_id uuid, p_name text, p_avatar jsonb, p_passage integer, p_len integer)
+returns public.race_games language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); old public.race_games; g public.race_games;
+begin
+  select * into old from public.race_games where id = p_id for update;
+  if old.p1 is distinct from uid and old.p2 is distinct from uid then raise exception 'You were not in that race'; end if;
+  if old.status <> 'finished' then raise exception 'That race is not finished yet'; end if;
+  if old.rematch_id is not null then
+    select * into g from public.race_games where id = old.rematch_id for update;
+    if g.p1 = uid or g.p2 = uid then return g; end if;
+    if g.status <> 'waiting' then raise exception 'That rematch is no longer available'; end if;
+    return public.race_take_seat(g.id, uid, p_name, p_avatar);
+  end if;
+  g := public.race_create(true, old.rated, p_name, p_avatar, p_passage, p_len);
+  update public.race_games set rematch_id = g.id, updated_at = now() where id = p_id;
+  return g;
+end $$;
+
+revoke all on function public.race_create(boolean, boolean, text, jsonb, integer, integer) from public, anon, authenticated;
+revoke all on function public.race_take_seat(uuid, uuid, text, jsonb) from public, anon, authenticated;
+revoke all on function public.race_finish(uuid, text, text) from public, anon, authenticated;
+do $$
+declare f text;
+begin
+  foreach f in array array[
+    'race_find_match(text, jsonb, integer, integer)',
+    'race_new_private(text, jsonb, integer, integer)',
+    'race_join(text, text, jsonb)',
+    'race_heartbeat(uuid)',
+    'race_progress(uuid, integer, integer)',
+    'race_claim(uuid)',
+    'race_leave(uuid)',
+    'race_rematch(uuid, text, jsonb, integer, integer)'
+  ] loop
+    execute format('revoke all on function public.%s from public, anon', f);
+    execute format('grant execute on function public.%s to authenticated', f);
+  end loop;
+end $$;
+
 notify pgrst, 'reload schema';

@@ -435,6 +435,45 @@ export async function chessEloLeaderboard(limit = 50): Promise<EloRow[]> {
   return (data ?? []).map((r) => ({ id: r.id, username: r.username, avatar: r.avatar ?? newUserData().avatar, ...ratingFrom(r) }));
 }
 
+/* ---------------- Typing Race ratings ---------------- */
+export interface RaceRating extends ChessRating {
+  bestWpm: number;
+}
+export interface RaceEloRow extends RaceRating {
+  id: string;
+  username: string;
+  avatar: Avatar;
+}
+const raceFrom = (r: Record<string, number | null | undefined>): RaceRating => ({
+  rating: r.race_rating ?? 1200,
+  peak: r.race_peak ?? 1200,
+  games: r.race_games ?? 0,
+  wins: r.race_wins ?? 0,
+  losses: r.race_losses ?? 0,
+  draws: r.race_draws ?? 0,
+  bestWpm: r.race_best_wpm ?? 0,
+});
+const RACE_COLS = 'race_rating, race_peak, race_games, race_wins, race_losses, race_draws, race_best_wpm';
+export async function raceRatingOf(userId: string): Promise<RaceRating | null> {
+  if (!supabase) return null;
+  try {
+    const { data, error } = await supabase.from('profiles').select(RACE_COLS).eq('id', userId).maybeSingle();
+    if (error || !data) return null;
+    return raceFrom(data);
+  } catch {
+    return null;
+  }
+}
+export async function raceEloLeaderboard(limit = 50): Promise<RaceEloRow[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.from('profiles').select(`id, username, avatar, ${RACE_COLS}`).gt('race_games', 0).order('race_rating', { ascending: false }).limit(limit);
+  if (error) {
+    if (/race_rating|column/i.test(error.message)) throw new Error('Race ratings aren’t set up on the server yet (run supabase/schema.sql).');
+    throw new Error(error.message);
+  }
+  return (data ?? []).map((r) => ({ id: r.id, username: r.username, avatar: r.avatar ?? newUserData().avatar, ...raceFrom(r) }));
+}
+
 export function clearAllLocalData() {
   Object.keys(localStorage)
     .filter((k) => k.startsWith('neonplay:'))

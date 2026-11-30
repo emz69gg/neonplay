@@ -16,7 +16,8 @@ export type GameId =
   | 'whack'
   | 'aim'
   | 'chess'
-  | 'neoncity';
+  | 'neoncity'
+  | 'typerace';
 
 export type Category = 'arcade' | 'puzzle' | 'skill' | 'strategy' | 'idle';
 

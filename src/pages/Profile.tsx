@@ -8,8 +8,32 @@ import { isCloud } from '../lib/backend';
 import { formatScore, GAME_MAP, GAMES } from '../lib/games';
 import { ACHIEVEMENTS, AVATAR_COLORS, AVATARS, COLOR_COST, levelFromXp, rankTitle } from '../lib/progression';
 import { bannerStyle, PlayerName } from '../components/Cosmetics';
+import { useRaceRating } from '../games/typing-race/rating';
 import { useChessRating } from '../games/chess/rating';
 import { useStore } from '../store/AppStore';
+
+function RaceRatingCard() {
+  const r = useRaceRating();
+  if (!r) return null;
+  return (
+    <section className="card p-5">
+      <div className="flex items-center justify-between">
+        <h2 className="font-display text-lg font-bold">🏁 Race rating</h2>
+        <Link to="/leaderboard?board=race" className="text-xs font-semibold text-neon-purple hover:underline">Race leaderboard →</Link>
+      </div>
+      <div className="mt-2 flex items-end gap-3">
+        <span className="font-mono text-4xl font-bold text-neon-purple">{r.rating}</span>
+        <span className="pb-1 text-sm text-muted">{r.games ? `peak ${r.peak} · best ${r.bestWpm} WPM` : 'provisional — race a ranked duel'}</span>
+      </div>
+      {r.games > 0 && (
+        <div className="mt-2 text-sm">
+          {r.games} ranked races · <span className="text-emerald-500">{r.wins}W</span> <span className="text-rose-500">{r.losses}L</span> {r.draws}D
+        </div>
+      )}
+      <Link to="/game/typerace" className="btn-ghost mt-3 w-full !py-2 text-sm">Race or practise</Link>
+    </section>
+  );
+}
 
 function ChessRatingCard() {
   const r = useChessRating();
@@ -219,6 +243,7 @@ export default function Profile() {
         </section>
         <div className="space-y-6">
           <ChessRatingCard />
+          <RaceRatingCard />
           <DailyChallengesPanel />
           <AvatarShop />
         </div>

@@ -130,6 +130,31 @@ function Art({ id }: { id: GameId }) {
           </g>
         </g>
       );
+    case 'typerace':
+      return (
+        <g>
+          {[0, 1].map((i) => (
+            <g key={i} transform={`translate(0 ${34 + i * 34})`}>
+              <rect x="14" y="0" width="172" height="24" rx="8" fill="#07051a" opacity=".7" />
+              <path d="M22 12 H176" stroke={i ? '#f472b6' : '#22d3ee'} strokeOpacity=".5" strokeDasharray="8 7" />
+              <rect x="176" y="2" width="6" height="20" fill="url(#chk)" />
+              <g transform={`translate(${i ? 96 : 126} 2)`} style={{ filter: `drop-shadow(0 0 4px ${i ? '#f472b6' : '#22d3ee'})` }}>
+                <path d="M2 13 L6 6 Q8 4 12 4 L24 4 Q28 4 31 8 L36 11 Q37 15 34 15 L4 15 Q1 15 2 13 Z" fill="#120d24" stroke={i ? '#f472b6' : '#22d3ee'} strokeWidth="1.8" />
+                <circle cx="10" cy="16" r="2.6" fill="#0b0716" stroke={i ? '#f472b6' : '#22d3ee'} />
+                <circle cx="28" cy="16" r="2.6" fill="#0b0716" stroke={i ? '#f472b6' : '#22d3ee'} />
+              </g>
+            </g>
+          ))}
+          <defs>
+            <pattern id="chk" width="6" height="6" patternUnits="userSpaceOnUse">
+              <rect width="3" height="3" fill="#fff" /><rect x="3" y="3" width="3" height="3" fill="#fff" />
+            </pattern>
+          </defs>
+          <rect x="30" y="98" width="140" height="18" rx="6" fill="#0b0716" opacity=".75" />
+          <text x="40" y="111" fontFamily="ui-monospace, monospace" fontSize="10" fill="#e9d5ff">type<tspan fill="#fda4af">x</tspan><tspan fill="#94a3b8"> fast and win</tspan></text>
+          <text x="100" y="22" textAnchor="middle" fontSize="12" fontWeight="900" fill="#fff" style={{ filter: 'drop-shadow(0 0 4px #c026d3)' }}>112 WPM</text>
+        </g>
+      );
     case 'neoncity':
       return (
         <g>

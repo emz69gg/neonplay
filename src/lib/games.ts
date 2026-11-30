@@ -421,6 +421,34 @@ export const GAMES: GameMeta[] = [
             : { xp: 12, coins: 5 }
           : { xp: 5, coins: 2 },
   },
+  {
+    id: 'typerace',
+    title: 'Typing Race',
+    tagline: 'Ranked 1v1 typing duels in real time.',
+    description:
+      'Race another player on the same text and watch both neon cars speed down the track as you type. Ranked quick matches change your race rating (Elo) and pair you with someone close to your level; invite links make friendly races. Offline, train against six ghost racers from 30 to 110 WPM. Every word must be typed exactly — wrong letters turn red until you fix them.',
+    instructions: [
+      'Pick 🤖 Practice to race a ghost, or 🌐 Online duel to race a real player (log in first).',
+      'After the 3-2-1 countdown, type the text. The current word must be typed exactly before you move on; fix red letters with backspace.',
+      'First to the finish wins. After 90 seconds, whoever is further along wins.',
+      'Ranked races change your race rating. Invite-link races are friendly. Leaving mid-race counts as a loss.',
+      'Your score is your best WPM in a race.',
+    ],
+    controls: { desktop: 'Keyboard', mobile: 'On-screen keyboard' },
+    category: 'skill',
+    tags: ['typing', 'online', 'ranked', 'elo', 'multiplayer', 'racing'],
+    scoreLabel: 'Best WPM',
+    unit: 'WPM',
+    addedAt: '2026-11-30',
+    gradient: ['#0891b2', '#c026d3'],
+    fullscreen: false,
+    reward: (_s, m) => {
+      if (m?.activity === 'ranked') return m.win ? { xp: 100, coins: 40 } : m.draw ? { xp: 35, coins: 12 } : { xp: 15, coins: 5 };
+      if (m?.activity === 'friendly') return m.win ? { xp: 50, coins: 20 } : { xp: 15, coins: 5 };
+      const bw = Number(m?.botWpm ?? 30);
+      return m?.win ? { xp: Math.round(15 + bw * 0.6), coins: Math.round(5 + bw * 0.3) } : { xp: 10, coins: 3 };
+    },
+  },
 ];
 
 export const GAME_MAP = Object.fromEntries(GAMES.map((g) => [g.id, g])) as Record<GameId, GameMeta>;

@@ -97,6 +97,10 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: 'chess_hard', title: 'Grandmaster Slayer', desc: 'Beat the Expert (1800) or Master (2100) chess bot', icon: '👑', tier: 'gold', game: 'chess', reward: { xp: 400, coins: 250 }, check: (_d, e) => e?.game === 'chess' && e.meta?.vsAi === true && e.meta?.win === true && e.meta?.difficulty === 'hard' },
   { id: 'chess_quick', title: 'Blitz', desc: 'Checkmate a chess bot in 25 moves or fewer', icon: '⚡', tier: 'silver', game: 'chess', reward: { xp: 80, coins: 50 }, check: (_d, e) => e?.game === 'chess' && e.meta?.vsAi === true && e.meta?.win === true && e.meta?.reason === 'checkmate' && Number(e.meta?.moves ?? 99) <= 25 },
   { id: 'chess_online', title: 'Worthy Opponent', desc: 'Win an online chess game against a real player', icon: '🌐', tier: 'gold', game: 'chess', reward: { xp: 200, coins: 120 }, check: (_d, e) => e?.game === 'chess' && e.meta?.online === true && e.meta?.win === true },
+  { id: 'race_first', title: 'First Finish Line', desc: 'Win a ranked Typing Race', icon: '🏁', tier: 'bronze', game: 'typerace', reward: { xp: 80, coins: 60 }, check: (_d, e) => e?.game === 'typerace' && e.meta?.activity === 'ranked' && e.meta?.win === true },
+  { id: 'race_speed', title: 'Speed Demon', desc: 'Type 100+ WPM in a Typing Race', icon: '⚡', tier: 'silver', game: 'typerace', reward: { xp: 150, coins: 100 }, check: (_d, e) => e?.game === 'typerace' && Number(e.meta?.wpm ?? 0) >= 100 },
+  { id: 'race_flawless', title: 'Flawless', desc: 'Win a Typing Race with 100% accuracy', icon: '💎', tier: 'silver', game: 'typerace', reward: { xp: 120, coins: 80 }, check: (_d, e) => e?.game === 'typerace' && e.meta?.win === true && Number(e.meta?.accuracy ?? 0) >= 100 },
+  { id: 'race_ghost', title: 'Ghost Buster', desc: 'Beat the 110 WPM Phantom ghost', icon: '👻', tier: 'gold', game: 'typerace', reward: { xp: 300, coins: 250 }, check: (_d, e) => e?.game === 'typerace' && e.meta?.bot === 'g110' && e.meta?.win === true },
   { id: 'city_first', title: 'First Run', desc: 'Complete a courier delivery in Neon City', icon: '📦', tier: 'bronze', game: 'neoncity', reward: { xp: 50, coins: 40 }, check: (_d, e) => e?.game === 'neoncity' && e.meta?.activity === 'delivery' },
   { id: 'city_courier', title: 'Courier of the Month', desc: 'Complete 15 deliveries in Neon City', icon: '🚚', tier: 'silver', game: 'neoncity', reward: { xp: 150, coins: 120 }, check: (_d, e) => e?.game === 'neoncity' && Number(e.meta?.deliveries ?? 0) >= 15 },
   { id: 'city_gold', title: 'Street King', desc: 'Win a gold medal in a Neon City street sprint', icon: '🏁', tier: 'gold', game: 'neoncity', reward: { xp: 200, coins: 150 }, check: (_d, e) => e?.game === 'neoncity' && e.meta?.medal === 'gold' },
@@ -169,6 +173,10 @@ const CHALLENGE_POOL: Challenge[] = [
     update: (p, e) => (e.game === 'chess' && e.meta?.vsAi && e.meta.win ? 1 : p), label: (v) => (v ? 'Done' : 'Not yet'), done: (v) => v >= 1,
   },
   scoreAtLeast('whack25', 'whack', 25, 'Score 25 in Whack-a-Mole', '🔨', { xp: 70, coins: 50 }),
+  {
+    id: 'race_win2', title: 'Win 2 Typing Races', icon: '🏁', game: 'typerace', target: 2, reward: { xp: 90, coins: 150 },
+    update: (p, e) => (e.game === 'typerace' && e.meta?.win === true ? p + 1 : p), label: (v) => `${v} / 2`, done: (v) => v >= 2,
+  },
   {
     id: 'city_deliver', title: 'Complete 2 deliveries in Neon City', icon: '📦', game: 'neoncity', target: 2, reward: { xp: 90, coins: 150 },
     update: (p, e) => (e.game === 'neoncity' && e.meta?.activity === 'delivery' ? p + 1 : p), label: (v) => `${v} / 2`, done: (v) => v >= 2,

@@ -73,3 +73,11 @@ The app uses relative asset paths and hash routing (`/#/game/snake`), so it work
 - Leaderboard → **♞ Chess Elo** lists rated players. Your rating also shows in the online lobby and on your profile.
 - **vs Bots** has 7 practice bots from 400 to 2100 Elo. The game recommends one near your rating, and ✓ marks bots you've beaten.
 - After pulling this update, **run `supabase/schema.sql` again** in the SQL editor (it's safe to re-run).
+
+### Typing Race (ranked 1v1)
+
+- **🌐 Online duel → Find an opponent** is ranked: Elo like chess (start 1200, K = 40 for the first 30 races, then 20), matched to the closest rating. **Invite a friend** races are friendly (unrated).
+- The server runs the race: it sets the start time, only lets progress go up, caps speed at about 300 WPM, and decides the winner. After 90 s the player further along wins; an opponent silent for 15 s, or who leaves, loses.
+- **🤖 Practice vs ghosts** works offline for everyone: six ghosts from 30 to 110 WPM.
+- Leaderboard → **🏁 Race Elo**; your race rating is also on your profile.
+- After pulling this update, **run `supabase/schema.sql` again** (safe to re-run).

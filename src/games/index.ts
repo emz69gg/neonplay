@@ -22,4 +22,5 @@ export const GAME_COMPONENTS: Record<GameId, LazyExoticComponent<ComponentType<G
   aim: lazy(() => import('./AimTrainer')),
   chess: lazy(() => import('./Chess')),
   neoncity: lazy(() => import('./NeonCity')),
+  typerace: lazy(() => import('./TypingRace')),
 };
