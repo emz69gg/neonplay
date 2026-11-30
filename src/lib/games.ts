@@ -390,13 +390,15 @@ export const GAMES: GameMeta[] = [
     title: 'Neon City',
     tagline: 'An open-world neon metropolis to explore.',
     description:
-      'A rain-soaked cyberpunk city seen from above, with a neon plaza, industrial docks, a highway loop and a glowing cyber-park. Explore on foot as a cyber-courier or jump into a hover car, a heavy truck or a neon bike. Take courier contracts and beat the clock, race the three street sprints for gold medals, and hunt down 25 hidden data shards tucked into alleys, docks and parks. Your credits, shards and race times are saved.',
+      'You are Vex, the newest courier on the underground Lumen Line, and tonight a stolen Halcyon Dynamics file is scattered across the city in 25 data shards. Piece it together over five story chapters before midnight. A rain-soaked cyberpunk city seen from above, with a neon plaza, industrial docks, a highway loop and a glowing cyber-park. Explore on foot as a cyber-courier or jump into a hover car, a heavy truck or a neon bike. Take courier contracts and beat the clock, race the three street sprints for gold medals, and hunt down 25 hidden data shards tucked into alleys, docks and parks. Your credits, shards and race times are saved.',
     instructions: [
       'Walk with WASD or the arrow keys, aim with the mouse, and Shift to dash.',
       'Press E (or click a vehicle) to get in or out. In a vehicle: W/S throttle and brake, A/D steer, Space to drift, Shift to boost.',
       'Drive into a yellow 📦 JOB circle to take a contract, then reach the cyan drop-off before the timer runs out.',
       'Drive through a 🏁 start gate to begin a street sprint. Hit every checkpoint for a gold, silver or bronze medal.',
-      'Data shards are hidden all over the city; they show on the minimap when you get close. M opens the city map, R puts your vehicle back on the road, Esc pauses.',
+      'Data shards are hidden all over the city; press Q to scan for the nearest one. Each shard decrypts a piece of the story — J opens your journal.',
+      'Ramming traffic or the police raises your wanted level. Lose Halcyon Enforcement to earn credits; stop near them and you get fined.',
+      'Spend credits on engine, grip, armour and boost upgrades at the 🔧 garages (press G there). M opens the city map, R puts your vehicle back on the road, Esc pauses.',
     ],
     controls: { desktop: 'WASD + mouse, E, Shift, Space, M', mobile: 'Virtual stick + ENTER / BOOST / DRIFT / MAP buttons' },
     category: 'arcade',
@@ -415,6 +417,10 @@ export const GAMES: GameMeta[] = [
             : m.medal === 'bronze'
               ? { xp: 40, coins: 18 }
               : { xp: 20, coins: 8 }
+        : m?.activity === 'story'
+          ? { xp: 500, coins: 400 }
+        : m?.activity === 'escape'
+          ? { xp: 30 * Number(m.stars ?? 1), coins: 15 * Number(m.stars ?? 1) }
         : m?.activity === 'delivery'
           ? m.win
             ? { xp: 35, coins: 18 }

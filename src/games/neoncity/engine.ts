@@ -6,6 +6,7 @@
      initGame(container, options) → controller
      destroyGame()
    ===================================================================== */
+import { CHAPTERS, INTRO, LORE, MOMENTS, type StoryStats } from './story';
 import {
   BLOCK,
   edgeOpen,
@@ -34,12 +35,28 @@ export interface CitySave {
   shards: number[];
   best: Record<string, number>;
   medals: Record<string, Exclude<Medal, null>>;
+  upgrades: Record<UpgradePart, number>;
+  busted: number;
+  escapes: number;
+  story: { chapter: number; rides: number; flags: string[] };
 }
+export type UpgradePart = 'engine' | 'grip' | 'armor' | 'boost';
+export const PARTS: { id: UpgradePart; name: string; icon: string; effect: string }[] = [
+  { id: 'engine', name: 'Engine', icon: '⚙️', effect: '+7% top speed, +10% acceleration per level' },
+  { id: 'grip', name: 'Tyres & grip', icon: '🛞', effect: '+12% grip per level (less sliding in the rain)' },
+  { id: 'armor', name: 'Armour', icon: '🛡️', effect: '−18% crash damage per level' },
+  { id: 'boost', name: 'Boost tank', icon: '🔥', effect: 'Boost lasts 25% longer per level' },
+];
+export const UPGRADE_PRICES = [600, 1500, 3200];
 export type CityEvent =
   | { type: 'shard'; count: number; total: number }
   | { type: 'delivery'; reward: number; deliveries: number; earned: number; onTime: boolean }
   | { type: 'delivery-failed' }
   | { type: 'race'; route: string; name: string; time: number; medal: Medal; best: number; newBest: boolean }
+  | { type: 'escape'; stars: number; reward: number }
+  | { type: 'busted'; fine: number }
+  | { type: 'upgrade'; part: UpgradePart; level: number }
+  | { type: 'chapter'; chapter: number; title: string; final: boolean }
   | { type: 'save' };
 export interface InitOptions {
   save?: Partial<CitySave> | null;
@@ -54,7 +71,7 @@ export interface CityController {
   pause(p: boolean): void;
 }
 
-export const newSave = (): CitySave => ({ credits: 0, earned: 0, deliveries: 0, failed: 0, shards: [], best: {}, medals: {} });
+export const newSave = (): CitySave => ({ credits: 0, earned: 0, deliveries: 0, failed: 0, shards: [], best: {}, medals: {}, upgrades: { engine: 0, grip: 0, armor: 0, boost: 0 }, busted: 0, escapes: 0, story: { chapter: 0, rides: 0, flags: [] } });
 
 let current: Game | null = null;
 export function initGame(container: HTMLElement, opts: InitOptions = {}): CityController {
@@ -250,6 +267,34 @@ function lanePoint(i: number, j: number, di: number, dj: number, d: number) {
   return { x: n.x + di * d + rx * off, y: n.y + dj * d + ry * off };
 }
 
+/* ---------------- Police & pedestrians ---------------- */
+interface Cop {
+  x: number;
+  y: number;
+  a: number;
+  vx: number;
+  vy: number;
+  stuck: number;
+  reverse: number;
+  hp: number;
+  leaving: boolean;
+}
+interface Ped {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  speed: number;
+  color: string;
+  dodge: number;
+  ox: number;
+  oy: number;
+  phase: number;
+  plaza: boolean;
+  tx: number;
+  ty: number;
+}
+
 /* ---------------- Races ---------------- */
 interface Route {
   id: string;
@@ -423,6 +468,33 @@ class Audio {
     this.tone(392, 0.22, 'square', 0.04);
     this.tone(311, 0.22, 'square', 0.04);
   }
+  sirenNodes: { gain: GainNode } | null = null;
+  siren(level: number) {
+    if (!this.ctx || !this.master) return;
+    if (!this.sirenNodes) {
+      const o = this.ctx.createOscillator();
+      o.type = 'square';
+      o.frequency.value = 700;
+      const lfo = this.ctx.createOscillator();
+      lfo.frequency.value = 1.6;
+      const lg = this.ctx.createGain();
+      lg.gain.value = 220;
+      lfo.connect(lg);
+      lg.connect(o.frequency);
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 1600;
+      const g = this.ctx.createGain();
+      g.gain.value = 0;
+      o.connect(f);
+      f.connect(g);
+      g.connect(this.master);
+      o.start();
+      lfo.start();
+      this.sirenNodes = { gain: g };
+    }
+    this.sirenNodes.gain.gain.setTargetAtTime(level * 0.045, this.ctx.currentTime, 0.2);
+  }
   setRain(v: number) {
     if (this.rain && this.ctx) this.rain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.3);
   }
@@ -452,6 +524,7 @@ interface Zone {
 }
 interface Delivery {
   kind: 'delivery';
+  fragile: boolean;
   cargo: string;
   pickup: Zone;
   drop: Zone;
@@ -538,6 +611,23 @@ class Game {
   msgs: { text: string; sub?: string; t: number; color: string }[] = [];
   slip = 0;
   shake = 0;
+  /** 0 = clear night, 1 = downpour; drifts slowly over time */
+  wet = 0.7;
+  weatherT = Math.random() * 1000;
+  heat = 0;
+  heatPeak = 0;
+  coolT = 0;
+  bustT = 0;
+  cops: Cop[] = [];
+  copSprite = vehicleSprite('hover', '#e5e7eb');
+  spawnCd = 0;
+  peds: Ped[] = [];
+  scanCd = 0;
+  scan: { i: number; until: number } | null = null;
+  garage: HTMLDivElement | null = null;
+  comms: { text: string; t: number; from: string }[] = [];
+  storyT = 0;
+  showJournal = false;
   hint: string | null = null;
 
   // caches
@@ -559,6 +649,9 @@ class Game {
     this.reduced = !!opts.reducedMotion;
     this.save = { ...newSave(), ...(opts.save ?? {}) };
     this.save.shards = [...(this.save.shards ?? [])];
+    this.save.upgrades = { engine: 0, grip: 0, armor: 0, boost: 0, ...(opts.save?.upgrades ?? {}) };
+    this.save.story = { chapter: 0, rides: 0, flags: [], ...(opts.save?.story ?? {}) };
+    this.save.story.flags = [...this.save.story.flags];
     this.audio.muted = !!opts.muted;
     this.audio.volume = opts.volume ?? 0.6;
 
@@ -609,6 +702,7 @@ class Game {
   /* ---------------- lifecycle ---------------- */
   destroy() {
     cancelAnimationFrame(this.raf);
+    this.garage?.remove();
     this.ro.disconnect();
     this.cleanup.forEach((f) => f());
     this.audio.close();
@@ -670,6 +764,13 @@ class Game {
     };
     on('keydown', (e) => {
       if (typing(e) || !visible()) return;
+      if (this.garage) {
+        if (e.key === 'Escape' || e.key.toLowerCase() === 'g') {
+          e.preventDefault();
+          this.toggleGarage();
+        }
+        return;
+      }
       if (!this.started) {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -685,6 +786,9 @@ class Game {
       else if (k === 'r') this.recover();
       else if (k === 'escape' || k === 'p') this.setPaused(!this.paused);
       else if (k === 'x') this.cancelMission();
+      else if (k === 'q') this.scanForShards();
+      else if (k === 'j') this.showJournal = !this.showJournal;
+      else if (k === 'g') this.toggleGarage();
     });
     on('keyup', (e) => {
       set(e, false);
@@ -721,8 +825,9 @@ class Game {
           this.setPaused(false);
           return;
         }
-        if (this.showMap) {
+        if (this.showMap || this.showJournal) {
           this.showMap = false;
+          this.showJournal = false;
           return;
         }
         if (e.pointerType === 'mouse' && e.button === 0) this.interact(true);
@@ -805,6 +910,9 @@ class Game {
     btn('BOOST', 92, 26, 66, '#f472b6', () => (this.input.dash = true), () => (this.input.dash = false));
     btn('DRIFT', 16, 20, 66, '#fbbf24', () => (this.input.brake = true), () => (this.input.brake = false));
     btn('MAP', 100, 112, 46, '#a855f7', () => (this.showMap = !this.showMap));
+    btn('LOG', 208, 112, 46, '#fbbf24', () => (this.showJournal = !this.showJournal));
+    btn('SCAN', 154, 112, 46, '#67e8f9', () => this.scanForShards());
+    btn('GARAGE', 168, 30, 46, '#34d399', () => this.toggleGarage());
   }
 
   start() {
@@ -815,7 +923,13 @@ class Game {
     this.audio.start();
     this.audio.setMuted(this.audio.muted);
     this.last = performance.now();
-    this.message('Welcome to Neon City', 'Grab a ride, find data shards, take courier jobs and race the streets', '#22d3ee');
+    const ch = CHAPTERS[this.save.story.chapter];
+    if (ch) {
+      this.message(`Chapter ${this.save.story.chapter + 1}: ${ch.title}`, this.save.story.chapter === 0 ? 'Welcome to Neon City' : 'Welcome back, Vex', '#22d3ee', 4);
+      this.radio(ch.brief);
+    } else {
+      this.message('Neon City — free roam', 'The grid stays on. The streets are yours.', '#22d3ee', 4);
+    }
   }
 
   /* ---------------- world helpers ---------------- */
@@ -927,6 +1041,7 @@ class Game {
     if (!v) return;
     if (fromClick && Math.hypot(v.x - this.mouse.wx, v.y - this.mouse.wy) > 70) return;
     this.inCar = v;
+    this.save.story.rides++;
     this.audio.door();
     this.message(v.spec.name, 'W/S drive · A/D steer · Space drift · Shift boost · E exit', v.color, 2.2);
   }
@@ -1070,7 +1185,7 @@ class Game {
     this.prewarm();
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
-    if (this.started && !this.paused && !this.showMap) {
+    if (this.started && !this.paused && !this.showMap && !this.garage && !this.showJournal) {
       // two sub-steps keep fast cars from tunnelling
       this.update(dt / 2);
       this.update(dt / 2);
@@ -1135,6 +1250,18 @@ class Game {
     this.updateTraffic(dt);
     this.updateAmbient(dt);
     this.updateMissions(dt);
+    this.updatePolice(dt);
+    this.updatePeds(dt);
+    this.updateWeather(dt);
+    this.storyT += dt;
+    if (this.storyT > 0.5) {
+      this.storyT = 0;
+      this.checkStory();
+    }
+    if (this.comms.length) {
+      this.comms[0].t -= dt;
+      if (this.comms[0].t <= 0) this.comms.shift();
+    }
 
     // camera
     const look = v ? 0.45 : 0.15;
@@ -1217,16 +1344,18 @@ class Game {
     const ry = fx;
     let vf = v.vx * fx + v.vy * fy;
     let vr = v.vx * rx + v.vy * ry;
+    const U = this.save.upgrades;
     const boosting = boostKey && v.boost > 0.02 && throttle >= 0;
-    const max = s.max * (boosting ? 1.38 : 1) * (v.hp < s.hp * 0.25 ? 0.75 : 1);
+    const max = s.max * (1 + 0.07 * U.engine) * (boosting ? 1.38 : 1) * (v.hp < s.hp * 0.25 ? 0.75 : 1);
+    const accel = s.accel * (1 + 0.1 * U.engine);
     if (boosting) {
-      v.boost = Math.max(0, v.boost - dt * 0.35);
-      vf += s.accel * 0.9 * dt;
+      v.boost = Math.max(0, v.boost - (dt * 0.35) / (1 + 0.25 * U.boost));
+      vf += accel * 0.9 * dt;
       const bx = v.x - fx * (s.len / 2 + 4);
       const by = v.y - fy * (s.len / 2 + 4);
       for (let i = 0; i < 2; i++) this.spawn(bx + rand(-3, 3), by + rand(-3, 3), -fx * rand(120, 260) + rand(-30, 30), -fy * rand(120, 260) + rand(-30, 30), rand(0.15, 0.3), rand(3, 6), Math.random() < 0.5 ? '#f472b6' : '#fbbf24', 0);
     } else v.boost = Math.min(1, v.boost + dt * 0.05);
-    if (throttle > 0) vf += s.accel * throttle * dt * (vf < 0 ? 2 : 1);
+    if (throttle > 0) vf += accel * throttle * dt * (vf < 0 ? 2 : 1);
     else if (throttle < 0) {
       if (vf > 20) vf -= s.brake * -throttle * dt;
       else vf = Math.max(-s.max * 0.35, vf + s.accel * 0.55 * throttle * dt);
@@ -1234,7 +1363,8 @@ class Game {
     vf -= vf * (throttle === 0 ? 0.9 : 0.25) * dt;
     if (vf > max) vf = lerp(vf, max, Math.min(1, dt * 3));
     // lateral grip (drift when handbraking)
-    const grip = hb ? s.driftGrip : s.grip;
+    // wet roads are slippery; better tyres help
+    const grip = (hb ? s.driftGrip : s.grip) * (1 + 0.12 * U.grip) * (1 - 0.14 * this.wet);
     vr -= vr * Math.min(1, grip * dt);
     if (hb) vf -= vf * 0.35 * dt;
     // steering scales with speed
@@ -1286,6 +1416,7 @@ class Game {
           v.vx -= 1.4 * vn * nx;
           v.vy -= 1.4 * vn * ny;
           this.hitVehicle(v, -vn);
+          if (-vn > 160) this.addHeat(0.55, 'Reckless driving');
         }
         c.wait = 1.2;
         if (c.honk <= 0) {
@@ -1332,7 +1463,7 @@ class Game {
 
   hitVehicle(v: Vehicle, impact: number) {
     if (impact < 120) return;
-    const dmg = (impact - 120) * 0.065 * (v.type === 'truck' ? 0.6 : 1);
+    const dmg = (impact - 120) * 0.065 * (v.type === 'truck' ? 0.6 : 1) * (1 - 0.18 * this.save.upgrades.armor);
     v.hp -= dmg;
     this.shake = Math.min(1, this.shake + impact / 700);
     this.audio.crash(clamp(impact / 600, 0.1, 1));
@@ -1351,6 +1482,622 @@ class Game {
       v.disabled = 15;
       v.vx = v.vy = 0;
     }
+  }
+
+
+
+  /* ---------------- story ---------------- */
+  storyStats(): StoryStats {
+    return {
+      rides: this.save.story.rides,
+      deliveries: this.save.deliveries,
+      shards: this.save.shards.length,
+      medals: Object.keys(this.save.medals).length,
+      escapes: this.save.escapes,
+      upgrades: Object.values(this.save.upgrades).reduce((a, b) => a + b, 0),
+    };
+  }
+  radio(text: string, from = 'NYX') {
+    if (this.comms.some((c) => c.text === text)) return;
+    this.comms.push({ text, t: 5 + text.length / 22, from });
+    if (this.comms.length > 4) this.comms.splice(1, 1);
+  }
+  moment(id: keyof typeof MOMENTS) {
+    const f = this.save.story.flags;
+    if (f.includes(id)) return;
+    f.push(id);
+    this.radio(MOMENTS[id]);
+  }
+  checkStory() {
+    const st = this.save.story;
+    const ch = CHAPTERS[st.chapter];
+    if (!ch) return;
+    const stats = this.storyStats();
+    if (!ch.goals.every((g) => g.done(stats))) return;
+    st.chapter++;
+    const final = st.chapter >= CHAPTERS.length;
+    this.audio.success();
+    this.message(final ? 'THE GRID STAYS ON' : `Chapter ${st.chapter} complete`, final ? 'You finished the story — Neon City is free roam now' : ch.title, '#fde047', 4);
+    this.radio(ch.outro);
+    if (!final) {
+      const next = CHAPTERS[st.chapter];
+      this.radio(`Chapter ${st.chapter + 1} — ${next.title}. ${next.brief}`);
+    }
+    if (final) for (let k = 0; k < 120; k++) this.spawn(this.px, this.py, rand(-500, 500), rand(-500, 500), rand(0.6, 1.4), rand(2, 5), ['#fde047', '#22d3ee', '#f472b6'][k % 3], 0);
+    this.emit({ type: 'chapter', chapter: st.chapter, title: ch.title, final });
+  }
+  drawComms(ctx: CanvasRenderingContext2D, small: boolean) {
+    const c = this.comms[0];
+    if (!c) return;
+    const { w, h } = this;
+    const bw = Math.min(small ? w - 24 : 460, w - 24);
+    const x = small ? 12 : 16;
+    ctx.font = `600 ${small ? 11.5 : 13}px Inter, system-ui, sans-serif`;
+    // typewriter
+    const total = 5 + c.text.length / 22;
+    const shown = c.text.slice(0, Math.floor((total - c.t) * 55));
+    const words = shown.split(' ');
+    const lines: string[] = [];
+    let line = '';
+    for (const wd of words) {
+      const test = line ? `${line} ${wd}` : wd;
+      if (ctx.measureText(test).width > bw - 64) {
+        lines.push(line);
+        line = wd;
+      } else line = test;
+    }
+    if (line) lines.push(line);
+    const lh = small ? 15 : 17;
+    const bh = 30 + Math.max(1, lines.length) * lh;
+    const y = this.touch ? h - 196 - bh : h - (this.inCar ? 100 : 66) - bh;
+    const a = Math.min(1, c.t * 2);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = 'rgba(8,4,22,0.85)';
+    ctx.strokeStyle = c.from === 'FILE' ? 'rgba(103,232,249,0.7)' : 'rgba(244,114,182,0.7)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(x, y, bw, bh, 12);
+    ctx.fill();
+    ctx.stroke();
+    // portrait
+    ctx.fillStyle = c.from === 'FILE' ? '#0e7490' : '#831843';
+    ctx.beginPath();
+    ctx.arc(x + 24, y + 24, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.font = '16px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(c.from === 'FILE' ? '💠' : '📡', x + 24, y + 30);
+    ctx.textAlign = 'left';
+    ctx.font = '800 10px Inter, sans-serif';
+    ctx.fillStyle = c.from === 'FILE' ? '#67e8f9' : '#f472b6';
+    ctx.fillText(c.from === 'FILE' ? 'BLACKOUT FILE' : 'NYX · LUMEN LINE', x + 48, y + 18);
+    ctx.font = `600 ${small ? 11.5 : 13}px Inter, system-ui, sans-serif`;
+    ctx.fillStyle = '#f4f4f5';
+    lines.forEach((l, i) => ctx.fillText(l, x + 48, y + 18 + (i + 1) * lh));
+    ctx.globalAlpha = 1;
+  }
+  drawTracker(ctx: CanvasRenderingContext2D, x: number, y: number, small: boolean) {
+    const st = this.save.story;
+    const ch = CHAPTERS[st.chapter];
+    const stats = this.storyStats();
+    const pw = small ? 170 : 210;
+    ctx.textAlign = 'left';
+    if (!ch) {
+      ctx.font = '800 11px Inter, sans-serif';
+      ctx.fillStyle = '#fde047';
+      ctx.fillText('★ STORY COMPLETE · FREE ROAM', x, y);
+      return;
+    }
+    const goals = small ? ch.goals.filter((g) => !g.done(stats)).slice(0, 1) : ch.goals;
+    const ph = 26 + goals.length * 16;
+    ctx.fillStyle = 'rgba(10,6,24,0.62)';
+    ctx.strokeStyle = 'rgba(253,224,71,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(x - 8, y - 14, pw, ph, 10);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = '800 10px Inter, sans-serif';
+    ctx.fillStyle = '#fde047';
+    ctx.fillText(`CH ${st.chapter + 1}/${CHAPTERS.length} · ${ch.title.toUpperCase()}`, x, y);
+    ctx.font = '600 11px Inter, sans-serif';
+    goals.forEach((g, i) => {
+      const done = g.done(stats);
+      ctx.fillStyle = done ? '#86efac' : '#e4e4e7';
+      ctx.fillText(`${done ? '✓' : '○'} ${g.label}`, x, y + 17 + i * 16);
+    });
+  }
+  drawJournal(ctx: CanvasRenderingContext2D) {
+    const { w, h } = this;
+    ctx.fillStyle = 'rgba(4,2,12,0.92)';
+    ctx.fillRect(0, 0, w, h);
+    const pad = Math.max(16, (w - 760) / 2);
+    let y = 44;
+    ctx.textAlign = 'left';
+    ctx.font = '900 22px "Space Grotesk", Inter, sans-serif';
+    ctx.fillStyle = '#f0abfc';
+    ctx.fillText('JOURNAL — PROJECT BLACKOUT', pad, y);
+    y += 26;
+    ctx.font = '600 12px Inter, sans-serif';
+    ctx.fillStyle = '#a1a1aa';
+    for (const l of INTRO) {
+      ctx.fillText(l, pad, y);
+      y += 16;
+    }
+    y += 8;
+    const st = this.save.story;
+    CHAPTERS.forEach((c, i) => {
+      ctx.font = '800 12px Inter, sans-serif';
+      ctx.fillStyle = i < st.chapter ? '#86efac' : i === st.chapter ? '#fde047' : '#52525b';
+      ctx.fillText(`${i < st.chapter ? '✓' : i === st.chapter ? '▶' : '·'} Chapter ${i + 1}: ${c.title}`, pad, y);
+      y += 17;
+    });
+    y += 10;
+    ctx.font = '800 12px Inter, sans-serif';
+    ctx.fillStyle = '#67e8f9';
+    ctx.fillText(`RECOVERED FILE (${this.save.shards.length}/25)`, pad, y);
+    y += 18;
+    ctx.font = '500 12px Inter, sans-serif';
+    const n = this.save.shards.length;
+    const colW = (w - pad * 2) / (w > 760 ? 2 : 1);
+    const rows = Math.ceil(LORE.length / (w > 760 ? 2 : 1));
+    for (let i = 0; i < LORE.length; i++) {
+      const col = Math.floor(i / rows);
+      const row = i % rows;
+      const ly = y + row * 16;
+      if (ly > h - 30) continue;
+      ctx.fillStyle = i < n ? '#e4e4e7' : '#3f3f46';
+      let t = i < n ? `${i + 1}. ${LORE[i]}` : `${i + 1}. ▒▒▒▒▒▒▒▒ encrypted ▒▒▒▒▒▒▒▒`;
+      while (ctx.measureText(t).width > colW - 12 && t.length > 10) t = t.slice(0, -2);
+      ctx.fillText(t, pad + col * colW, ly);
+    }
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#a1a1aa';
+    ctx.font = '600 11px Inter, sans-serif';
+    ctx.fillText(this.touch ? 'Tap to close' : 'J or click to close', w / 2, h - 12);
+  }
+
+  /* ---------------- weather ---------------- */
+  updateWeather(dt: number) {
+    this.weatherT += dt;
+    // slow cycle: downpour → drizzle → clear → …  (about 4 minutes)
+    const target = clamp(0.5 + 0.62 * Math.sin(this.weatherT / 38) + 0.18 * Math.sin(this.weatherT / 11), 0, 1);
+    this.wet = lerp(this.wet, target, Math.min(1, dt * 0.5));
+    if (Math.random() < dt * 2) this.audio.setRain(0.01 + 0.07 * this.wet);
+  }
+  weatherName() {
+    return this.wet > 0.62 ? 'HEAVY RAIN' : this.wet > 0.28 ? 'DRIZZLE' : 'CLEAR NIGHT';
+  }
+
+  /* ---------------- shard scanner ---------------- */
+  scanForShards() {
+    if (!this.started || this.paused) return;
+    if (this.scanCd > 0) {
+      this.message(`Scanner recharging… ${Math.ceil(this.scanCd)}s`, undefined, '#67e8f9', 1.2);
+      return;
+    }
+    this.scanCd = 10;
+    for (let i = 0; i < 3; i++) this.spawn(this.px, this.py, 0, 0, 0.8 + i * 0.25, 60 + i * 50, '#67e8f9', 3);
+    let best = -1;
+    let bd = 1600;
+    this.shards.forEach((s, i) => {
+      if (s.taken) return;
+      const d = Math.hypot(s.x - this.px, s.y - this.py);
+      if (d < bd) {
+        bd = d;
+        best = i;
+      }
+    });
+    if (best < 0) {
+      this.audio.fail();
+      this.message('No shard signal nearby', this.save.shards.length === 25 ? 'You have found them all!' : 'Try another district', '#67e8f9', 2);
+      return;
+    }
+    this.scan = { i: best, until: this.time + 12 };
+    this.moment('scan');
+    const s = this.shards[best];
+    const ang = Math.atan2(s.y - this.py, s.x - this.px);
+    const dirs = ['east', 'south-east', 'south', 'south-west', 'west', 'north-west', 'north', 'north-east'];
+    const dir = dirs[(Math.round(ang / (Math.PI / 4)) + 8) % 8];
+    this.audio.chime();
+    this.message('Shard signal detected', `${Math.round(bd / 10)} m to the ${dir} — marked on your minimap`, '#67e8f9', 3);
+  }
+
+  /* ---------------- police ---------------- */
+  stars() {
+    return Math.floor(this.heat);
+  }
+  addHeat(n: number, why: string) {
+    const before = this.stars();
+    this.heat = Math.min(3.99, this.heat + n);
+    this.heatPeak = Math.max(this.heatPeak, this.stars());
+    this.coolT = 0;
+    if (this.stars() > before) {
+      if (before === 0) this.moment('wanted');
+      this.message(`${'★'.repeat(this.stars())} WANTED`, why, '#f87171', 2.2);
+      this.audio.beep(true);
+    }
+  }
+  updatePolice(dt: number) {
+    this.scanCd = Math.max(0, this.scanCd - dt);
+    if (this.scan && this.time > this.scan.until) this.scan = null;
+    if (this.scan && this.shards[this.scan.i].taken) this.scan = null;
+    const st = this.stars();
+    const want = [0, 1, 2, 4][st];
+    // spawn units out of sight
+    this.spawnCd -= dt;
+    const active = this.cops.filter((c) => !c.leaving).length;
+    if (active < want && this.spawnCd <= 0) {
+      this.spawnCd = 2.5;
+      const spot = this.randomRoadSpot({ x: this.px, y: this.py }, 650, 1100);
+      this.cops.push({ x: spot.x, y: spot.y, a: Math.atan2(this.py - spot.y, this.px - spot.x), vx: 0, vy: 0, stuck: 0, reverse: 0, hp: 120, leaving: false });
+    }
+    if (active > want) for (const c of this.cops) if (!c.leaving && this.cops.filter((k) => !k.leaving).length > want) c.leaving = true;
+
+    const v = this.inCar;
+    const pvx = v ? v.vx : this.pvx;
+    const pvy = v ? v.vy : this.pvy;
+    let nearest = Infinity;
+    for (let i = this.cops.length - 1; i >= 0; i--) {
+      const c = this.cops[i];
+      const dPlayer = Math.hypot(this.px - c.x, this.py - c.y);
+      if (c.leaving) {
+        // drive off, then vanish once out of view
+        if (dPlayer > 1300) {
+          this.cops.splice(i, 1);
+          continue;
+        }
+      }
+      nearest = Math.min(nearest, c.leaving ? Infinity : dPlayer);
+      const fx = Math.cos(c.a);
+      const fy = Math.sin(c.a);
+      let speed = c.vx * fx + c.vy * fy;
+      // aim where the player is heading
+      const tx = c.leaving ? c.x + fx * 500 : this.px + pvx * 0.5;
+      const ty = c.leaving ? c.y + fy * 500 : this.py + pvy * 0.5;
+      const want = Math.atan2(ty - c.y, tx - c.x);
+      let diff = Math.atan2(Math.sin(want - c.a), Math.cos(want - c.a));
+      if (c.reverse > 0) {
+        c.reverse -= dt;
+        speed = lerp(speed, -160, Math.min(1, dt * 4));
+        diff = -diff;
+      } else {
+        const top = (500 + 45 * st) * (dPlayer < 120 ? 0.7 : 1);
+        speed = lerp(speed, top, Math.min(1, dt * 1.1));
+      }
+      c.a += clamp(diff, -1, 1) * 2.6 * dt * clamp(Math.abs(speed) / 150, 0.2, 1) * Math.sign(speed || 1);
+      const nfx = Math.cos(c.a);
+      const nfy = Math.sin(c.a);
+      // lateral grip
+      c.vx = lerp(c.vx, nfx * speed, Math.min(1, dt * 6));
+      c.vy = lerp(c.vy, nfy * speed, Math.min(1, dt * 6));
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      this.collide(c, 19);
+      // stuck against a wall → back up
+      if (Math.hypot(c.vx, c.vy) < 40 && c.reverse <= 0) {
+        c.stuck += dt;
+        if (c.stuck > 1.2) {
+          c.reverse = 0.9;
+          c.stuck = 0;
+        }
+      } else c.stuck = 0;
+      // traffic gets out of the way: just push it aside
+      for (const t of this.traffic) {
+        const dx = c.x - t.x;
+        const dy = c.y - t.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 36 && d > 0) {
+          c.x = t.x + (dx / d) * 36;
+          c.y = t.y + (dy / d) * 36;
+          t.wait = 1;
+        }
+      }
+      // contact with the player
+      if (!c.leaving) {
+        const rr = (v ? v.spec.r : 10) + 19;
+        if (dPlayer < rr && dPlayer > 0) {
+          const nx = (this.px - c.x) / dPlayer;
+          const ny = (this.py - c.y) / dPlayer;
+          const rel = (c.vx - pvx) * nx + (c.vy - pvy) * ny;
+          if (v) {
+            v.x = c.x + nx * rr;
+            v.y = c.y + ny * rr;
+            if (rel > 0) {
+              v.vx += nx * rel * 0.6;
+              v.vy += ny * rel * 0.6;
+              c.vx -= nx * rel * 0.5;
+              c.vy -= ny * rel * 0.5;
+              this.hitVehicle(v, rel * 0.8);
+              c.hp -= rel * 0.15;
+              if (rel > 200) this.addHeat(0.35, 'Ramming the police');
+            }
+          } else {
+            this.px = c.x + nx * rr;
+            this.py = c.y + ny * rr;
+          }
+        }
+        if (c.hp <= 0) {
+          for (let k = 0; k < 30; k++) this.spawn(c.x, c.y, rand(-300, 300), rand(-300, 300), rand(0.3, 0.7), rand(2, 4), '#93c5fd', 1);
+          this.audio.crash(0.8);
+          this.cops.splice(i, 1);
+          this.addHeat(0.6, 'Police unit wrecked');
+          continue;
+        }
+      }
+    }
+
+    // busted: a unit close by while you are (nearly) stopped
+    const pSpeed = Math.hypot(pvx, pvy);
+    if (st > 0 && nearest < 70 && pSpeed < 80) {
+      this.bustT += dt;
+      if (this.bustT > 1.8) this.busted();
+    } else this.bustT = Math.max(0, this.bustT - dt * 2);
+
+    // cooling off when no unit is close
+    if (this.heat > 0) {
+      if (nearest > 750) {
+        this.coolT += dt;
+        if (this.coolT > 7) {
+          this.coolT = 0;
+          const before = this.stars();
+          this.heat = Math.max(0, Math.floor(this.heat) - 0.01);
+          if (before > 0 && this.heat < 1) this.escaped();
+          else if (this.stars() < before) this.message(`${'★'.repeat(this.stars())}${'☆'.repeat(3 - this.stars())} heat dropping`, 'Keep out of sight', '#fca5a5', 1.6);
+        }
+      } else this.coolT = 0;
+    }
+    this.audio.siren(this.cops.length ? clamp(1 - nearest / 1100, 0, 1) : 0);
+  }
+  busted() {
+    const fine = Math.max(50, Math.round(this.save.credits * 0.1));
+    const paid = Math.min(fine, this.save.credits);
+    this.save.credits -= paid;
+    this.save.busted++;
+    this.heat = 0;
+    this.heatPeak = 0;
+    this.bustT = 0;
+    for (const c of this.cops) c.leaving = true;
+    if (this.mission?.kind === 'race') this.mission = null;
+    this.audio.fail();
+    this.shake = 0.6;
+    this.message('BUSTED', `Fined ${paid} ¢`, '#60a5fa', 3);
+    this.moment('busted');
+    this.emit({ type: 'busted', fine: paid });
+  }
+  escaped() {
+    const stars = Math.max(1, this.heatPeak);
+    const reward = 100 * stars;
+    this.save.credits += reward;
+    this.save.earned += reward;
+    this.save.escapes++;
+    this.heat = 0;
+    this.heatPeak = 0;
+    for (const c of this.cops) c.leaving = true;
+    this.audio.success();
+    this.message('You lost them!', `${'★'.repeat(stars)} escape · +${reward} ¢`, '#34d399', 3);
+    this.emit({ type: 'escape', stars, reward });
+  }
+
+  /* ---------------- pedestrians ---------------- */
+  updatePeds(dt: number) {
+    const vw = this.w / this.zoom;
+    const vh = this.h / this.zoom;
+    const far = Math.max(vw, vh) * 0.9 + 200;
+    // despawn far ones
+    for (let i = this.peds.length - 1; i >= 0; i--) if (Math.hypot(this.peds[i].x - this.camX, this.peds[i].y - this.camY) > far) this.peds.splice(i, 1);
+    // spawn new ones on sidewalks near the camera (or in the plaza)
+    let tries = 0;
+    while (this.peds.length < (this.reduced ? 16 : 34) && tries++ < 6) {
+      const plazaNear = Math.abs(this.camX - 2000) < 700 && Math.abs(this.camY - 2000) < 700;
+      const colors = ['#f472b6', '#22d3ee', '#a78bfa', '#fbbf24', '#34d399', '#fb7185', '#60a5fa'];
+      if (plazaNear && Math.random() < 0.5) {
+        const x = rand(1660, 2340);
+        const y = rand(1660, 2340);
+        if (Math.hypot(x - 2000, y - 2000) < 90) continue;
+        this.peds.push({ x, y, dx: 0, dy: 0, speed: rand(30, 50), color: colors[Math.floor(Math.random() * colors.length)], dodge: 0, ox: 0, oy: 0, phase: rand(0, 6), plaza: true, tx: rand(1660, 2340), ty: rand(1660, 2340) });
+        continue;
+      }
+      const horiz = Math.random() < 0.5;
+      const k = clamp(Math.round((horiz ? this.camY + rand(-vh, vh) / 2 : this.camX + rand(-vw, vw) / 2) / BLOCK), 1, 9);
+      const off = (roadWidth(k) / 2 + 13) * (Math.random() < 0.5 ? -1 : 1);
+      const along = (horiz ? this.camX : this.camY) + rand(-far, far) * 0.8;
+      const x = horiz ? along : k * BLOCK + off;
+      const y = horiz ? k * BLOCK + off : along;
+      const t = tileAt(this.world, x, y);
+      if (t !== T.WALK && t !== T.LOT && t !== T.PLAZA) continue;
+      if (Math.abs(x - this.camX) < vw / 2 && Math.abs(y - this.camY) < vh / 2) continue; // don't pop in on screen
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      this.peds.push({ x, y, dx: horiz ? dir : 0, dy: horiz ? 0 : dir, speed: rand(30, 55), color: colors[Math.floor(Math.random() * colors.length)], dodge: 0, ox: 0, oy: 0, phase: rand(0, 6), plaza: false, tx: 0, ty: 0 });
+    }
+    const movers: { x: number; y: number; vx: number; vy: number }[] = [];
+    if (this.inCar) movers.push(this.inCar);
+    for (const c of this.cops) movers.push(c);
+    for (const p of this.peds) {
+      p.phase += dt * 8;
+      if (p.plaza) {
+        const dx = p.tx - p.x;
+        const dy = p.ty - p.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 10) {
+          p.tx = rand(1660, 2340);
+          p.ty = rand(1660, 2340);
+        } else {
+          p.x += (dx / d) * p.speed * dt;
+          p.y += (dy / d) * p.speed * dt;
+        }
+      } else {
+        const nx = p.x + p.dx * p.speed * dt;
+        const ny = p.y + p.dy * p.speed * dt;
+        const t = tileAt(this.world, nx + p.dx * 12, ny + p.dy * 12);
+        if (t === T.WATER || t === T.HWY || (t === T.ROAD && Math.random() < 0.02)) {
+          p.dx = -p.dx;
+          p.dy = -p.dy;
+        } else {
+          p.x = nx;
+          p.y = ny;
+        }
+      }
+      // jump out of the way of fast vehicles
+      for (const m of movers) {
+        const sp = Math.hypot(m.vx, m.vy);
+        if (sp < 90) continue;
+        const dx = p.x + p.ox - m.x;
+        const dy = p.y + p.oy - m.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 70 && dx * m.vx + dy * m.vy > -10 * sp) {
+          // sidestep perpendicular to the vehicle's path
+          const px = -m.vy / sp;
+          const py = m.vx / sp;
+          const side = dx * px + dy * py >= 0 ? 1 : -1;
+          p.ox += px * side * 260 * dt;
+          p.oy += py * side * 260 * dt;
+          if (p.dodge <= 0) p.dodge = 1.2;
+        }
+      }
+      p.dodge = Math.max(0, p.dodge - dt);
+      if (p.dodge <= 0) {
+        p.ox *= 1 - Math.min(1, dt * 1.5);
+        p.oy *= 1 - Math.min(1, dt * 1.5);
+      }
+      const ol = Math.hypot(p.ox, p.oy);
+      if (ol > 45) {
+        p.ox = (p.ox / ol) * 45;
+        p.oy = (p.oy / ol) * 45;
+      }
+    }
+  }
+  drawPeds(ctx: CanvasRenderingContext2D, vis: (x: number, y: number, m?: number) => boolean) {
+    const umbrellas = this.wet > 0.3;
+    for (const p of this.peds) {
+      const x = p.x + p.ox;
+      const y = p.y + p.oy;
+      if (!vis(x, y)) continue;
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.ellipse(x + 3, y + 4, umbrellas ? 10 : 6, umbrellas ? 8 : 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (umbrellas) {
+        // top-down umbrella
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = 0.85;
+        ctx.beginPath();
+        ctx.arc(x, y, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+        ctx.lineWidth = 1;
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2 + p.phase * 0.02;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + Math.cos(a) * 10, y + Math.sin(a) * 10);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#e5e7eb';
+        ctx.beginPath();
+        ctx.arc(x, y, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const bob = Math.sin(p.phase) * 1.2;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.ellipse(x, y + bob * 0.3, 4.5, 5.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#1f2937';
+        ctx.beginPath();
+        ctx.arc(x, y - 1 + bob * 0.3, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (p.dodge > 0.4) {
+        ctx.font = '800 12px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fde047';
+        ctx.fillText('!', x, y - 14);
+      }
+    }
+  }
+
+  /* ---------------- garage (credits → upgrades) ---------------- */
+  atGarage() {
+    const v = this.inCar;
+    if (!v) return false;
+    return this.world.repair.some((r) => Math.hypot(v.x - r.x, v.y - r.y) < 60) && Math.hypot(v.vx, v.vy) < 90;
+  }
+  toggleGarage() {
+    if (this.garage) {
+      this.garage.remove();
+      this.garage = null;
+      this.last = performance.now();
+      this.canvas.focus({ preventScroll: true });
+      return;
+    }
+    if (!this.started || this.paused) return;
+    if (!this.atGarage()) {
+      this.message('Garage is at the 🔧 repair bays', 'Stop your vehicle in one, then press G', '#34d399', 2);
+      return;
+    }
+    if (this.stars() > 0) {
+      this.message('Not while the police are after you', undefined, '#f87171', 1.6);
+      return;
+    }
+    const el = document.createElement('div');
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', 'Garage upgrades');
+    el.style.cssText =
+      'position:absolute;inset:0;display:grid;place-items:center;background:rgba(5,3,12,.72);pointer-events:auto;font-family:Inter,system-ui,sans-serif;color:#fff;z-index:5';
+    this.overlay.appendChild(el);
+    this.garage = el;
+    this.moment('garage');
+    this.renderGarage();
+  }
+  renderGarage() {
+    const el = this.garage;
+    if (!el) return;
+    const U = this.save.upgrades;
+    el.innerHTML = '';
+    const box = document.createElement('div');
+    box.style.cssText = 'width:min(560px,92%);max-height:92%;overflow:auto;background:#0d0820;border:1.5px solid #34d399;border-radius:18px;padding:18px;box-shadow:0 0 40px rgba(52,211,153,.25)';
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:10px';
+    head.innerHTML = `<div><div style="font:900 22px 'Space Grotesk',Inter,sans-serif">🔧 Garage</div><div style="font-size:12px;color:#a1a1aa">Upgrades apply to every vehicle you drive</div></div><div style="font:800 20px ui-monospace,monospace;color:#fde68a">¢ ${this.save.credits.toLocaleString()}</div>`;
+    box.appendChild(head);
+    for (const part of PARTS) {
+      const lvl = U[part.id];
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:12px;padding:10px;border-radius:12px;background:rgba(255,255,255,.04);margin-top:8px';
+      const pips = [0, 1, 2].map((i) => `<span style="display:inline-block;width:22px;height:6px;border-radius:3px;margin-right:3px;background:${i < lvl ? '#34d399' : 'rgba(255,255,255,.15)'}"></span>`).join('');
+      const info = document.createElement('div');
+      info.style.cssText = 'flex:1;min-width:0';
+      info.innerHTML = `<div style="font-weight:800">${part.icon} ${part.name} <span style="font-size:11px;color:#a1a1aa">Lv ${lvl}/3</span></div><div style="margin:4px 0">${pips}</div><div style="font-size:11px;color:#a1a1aa">${part.effect}</div>`;
+      const b = document.createElement('button');
+      const price = UPGRADE_PRICES[lvl];
+      const can = lvl < 3 && this.save.credits >= price;
+      b.textContent = lvl >= 3 ? 'MAXED' : `¢ ${price.toLocaleString()}`;
+      b.disabled = !can;
+      b.setAttribute('aria-label', lvl >= 3 ? `${part.name} maxed` : `Upgrade ${part.name} for ${price} credits`);
+      b.style.cssText = `min-width:96px;padding:9px 12px;border-radius:10px;border:1.5px solid ${can ? '#34d399' : 'rgba(255,255,255,.2)'};background:${can ? 'rgba(52,211,153,.18)' : 'transparent'};color:${can ? '#fff' : '#71717a'};font-weight:800;cursor:${can ? 'pointer' : 'default'}`;
+      b.onclick = () => {
+        if (!can) return;
+        this.save.credits -= price;
+        U[part.id] = lvl + 1;
+        this.audio.success();
+        this.emit({ type: 'upgrade', part: part.id, level: lvl + 1 });
+        this.renderGarage();
+      };
+      row.append(info, b);
+      box.appendChild(row);
+    }
+    const foot = document.createElement('div');
+    foot.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:10px';
+    foot.innerHTML = `<span style="font-size:11px;color:#a1a1aa">Earn credits with deliveries, races and police escapes.</span>`;
+    const close = document.createElement('button');
+    close.textContent = 'Back to the streets';
+    close.style.cssText = 'padding:9px 14px;border-radius:10px;border:1.5px solid #a855f7;background:rgba(168,85,247,.2);color:#fff;font-weight:800;cursor:pointer';
+    close.onclick = () => this.toggleGarage();
+    foot.appendChild(close);
+    box.appendChild(foot);
+    el.appendChild(box);
   }
 
   addSkid(x0: number, y0: number, x1: number, y1: number) {
@@ -1451,7 +2198,7 @@ class Game {
     }
     if (!this.reduced) {
       for (let k = 0; k < 2; k++)
-        if (Math.random() < dt * 40) this.splashes.push({ x: this.camX + rand(-0.5, 0.5) * (this.w / this.zoom), y: this.camY + rand(-0.5, 0.5) * (this.h / this.zoom), t: 0 });
+        if (Math.random() < dt * 40 * this.wet) this.splashes.push({ x: this.camX + rand(-0.5, 0.5) * (this.w / this.zoom), y: this.camY + rand(-0.5, 0.5) * (this.h / this.zoom), t: 0 });
     }
     for (let i = this.splashes.length - 1; i >= 0; i--) {
       this.splashes[i].t += dt;
@@ -1474,10 +2221,12 @@ class Game {
         for (let k = 0; k < 30; k++) this.spawn(s.x, s.y, rand(-200, 200), rand(-200, 200), rand(0.4, 0.8), rand(2, 4), '#67e8f9', 0);
         const n = this.save.shards.length;
         this.message(`Data shard ${n}/25`, n === 25 ? 'Every shard recovered — the city has no secrets left!' : this.world.shardSpots[i].where === 'alley' ? 'Found in a back alley' : this.world.shardSpots[i].where === 'docks' ? 'Found at the docks' : 'Found in the park', '#67e8f9');
+        this.radio(`Decrypting shard ${n}/25… "${LORE[Math.min(n, LORE.length) - 1]}"`, 'FILE');
         this.emit({ type: 'shard', count: n, total: 25 });
       }
     });
 
+    if (v && this.atGarage()) this.hint = `${this.touch ? 'Tap GARAGE' : 'Press G'} — upgrade your ride (¢ ${this.save.credits.toLocaleString()})`;
     // vehicle prompt
     if (!v) {
       const near = this.nearestVehicle(80);
@@ -1493,10 +2242,12 @@ class Game {
           const drop = this.randomRoadSpot(p, 900, 2400);
           const dist = Math.hypot(drop.x - p.x, drop.y - p.y);
           const total = Math.round(dist / 290 + 14 + (v ? 0 : 25));
-          this.mission = { kind: 'delivery', cargo: CARGO[Math.floor(Math.random() * CARGO.length)], pickup: p, drop, timeLeft: total, total, dist, hits: 0 };
+          const fragile = Math.random() < 0.3;
+          this.mission = { kind: 'delivery', fragile, cargo: CARGO[Math.floor(Math.random() * CARGO.length)], pickup: p, drop, timeLeft: total, total, dist, hits: 0 };
           this.pickups.splice(i, 1);
           this.audio.beep(true);
-          this.message('Contract accepted', `Deliver the ${this.mission.cargo.toLowerCase()} in ${total}s`, '#fbbf24');
+          if (fragile) this.moment('fragile');
+          this.message(fragile ? 'Fragile contract accepted' : 'Contract accepted', fragile ? `${this.mission.cargo} — +50% pay, but every crash costs you` : `Deliver the ${this.mission.cargo.toLowerCase()} in ${total}s`, '#fbbf24');
           break;
         }
       }
@@ -1505,6 +2256,7 @@ class Game {
         for (const r of ROUTES) {
           if (Math.hypot(r.pts[0].x - this.px, r.pts[0].y - this.py) < 60) {
             this.mission = { kind: 'race', route: r, idx: 1, time: 0, countdown: 3 };
+            this.moment('race');
             this.audio.beep();
             this.message(r.name, `Gold ${fmtTime(r.par[0])} · checkpoints ${r.pts.length - 1}`, '#f472b6', 2.5);
             break;
@@ -1518,7 +2270,8 @@ class Game {
       m.timeLeft -= dt;
       if (Math.hypot(m.drop.x - this.px, m.drop.y - this.py) < 55 && speed < 320) {
         const onTime = m.timeLeft > 0;
-        const reward = Math.max(40, Math.round((150 + m.dist / 10 + Math.max(0, m.timeLeft) * 6) * (onTime ? 1 : 0.4) * Math.max(0.5, 1 - m.hits * 0.04)));
+        const care = m.fragile ? Math.max(0.2, 1 - m.hits * 0.12) * 1.5 : Math.max(0.5, 1 - m.hits * 0.04);
+        const reward = Math.max(40, Math.round((150 + m.dist / 10 + Math.max(0, m.timeLeft) * 6) * (onTime ? 1 : 0.4) * care));
         this.save.credits += reward;
         this.save.earned += reward;
         this.save.deliveries++;
@@ -1945,6 +2698,7 @@ class Game {
     };
     for (const v of this.vehicles) if (vis(v.x, v.y)) carShadow(v.x, v.y, v.a, v.spec.len, v.spec.wid);
     for (const c of this.traffic) if (vis(c.x, c.y)) carShadow(c.x, c.y, c.a, 46, 24);
+    for (const c of this.cops) if (vis(c.x, c.y)) carShadow(c.x, c.y, c.a, 46, 24);
     for (const d of this.drones) if (vis(d.x, d.y, 150)) {
       ctx.beginPath();
       ctx.ellipse(d.x + d.alt * SX * 0.5, d.y + d.alt * SY * 0.5, 14, 10, 0, 0, Math.PI * 2);
@@ -1954,6 +2708,21 @@ class Game {
     /* 4. entities at street level */
     for (const v of this.vehicles) if (vis(v.x, v.y)) this.drawVehicle(ctx, v);
     for (const c of this.traffic) if (vis(c.x, c.y)) this.drawSprite(ctx, c.sprite, c.x, c.y, c.a);
+    for (const c of this.cops)
+      if (vis(c.x, c.y)) {
+        this.drawSprite(ctx, this.copSprite, c.x, c.y, c.a);
+        // light bar
+        ctx.save();
+        ctx.translate(c.x, c.y);
+        ctx.rotate(c.a);
+        const on = Math.floor(t * 8) % 2 === 0;
+        ctx.fillStyle = on ? '#ef4444' : '#7f1d1d';
+        ctx.fillRect(-4, -9, 6, 8);
+        ctx.fillStyle = on ? '#1e3a8a' : '#3b82f6';
+        ctx.fillRect(-4, 1, 6, 8);
+        ctx.restore();
+      }
+    this.drawPeds(ctx, vis);
     if (!this.inCar) this.drawPlayer(ctx);
 
     // street furniture: trees, fountain, pillars
@@ -2026,6 +2795,14 @@ class Game {
       ctx.globalAlpha = 1;
     };
     for (const c of this.traffic) if (vis(c.x, c.y, 300)) lights(c.x, c.y, c.a, 46, 24, c.color, 180, false);
+    for (const c of this.cops)
+      if (vis(c.x, c.y, 300)) {
+        lights(c.x, c.y, c.a, 46, 24, '#e5e7eb', 220, true);
+        const on = Math.floor(t * 8) % 2 === 0;
+        ctx.globalAlpha = 0.9;
+        ctx.drawImage(this.glow(on ? '#ef4444' : '#3b82f6', 128), c.x - 50, c.y - 50, 100, 100);
+        ctx.globalAlpha = 1;
+      }
     for (const v of this.vehicles) if (v.disabled <= 0 && vis(v.x, v.y, 300)) {
       if (v === this.inCar) lights(v.x, v.y, v.a, v.spec.len, v.spec.wid, v.color, v.spec.cone, true);
       else {
@@ -2091,7 +2868,9 @@ class Game {
       ctx.strokeStyle = 'rgba(180,190,255,0.22)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      for (const d of this.rain) {
+      const drops = Math.floor(this.rain.length * this.wet);
+      for (let ri = 0; ri < drops; ri++) {
+        const d = this.rain[ri];
         d.y += 0.016 * d.s * 1.6;
         d.x += 0.016 * d.s * 0.25;
         if (d.y > 1.05) {
@@ -2111,6 +2890,7 @@ class Game {
     /* 8. HUD */
     this.drawHUD(ctx, camX, camY);
     if (this.showMap) this.drawBigMap(ctx);
+    if (this.showJournal) this.drawJournal(ctx);
     if (!this.started) this.drawTitle(ctx);
     else if (this.paused) this.drawPause(ctx);
   }
@@ -2512,6 +3292,10 @@ class Game {
       const p = m.route.pts[Math.min(m.idx, m.route.pts.length - 1)];
       return { ...p, label: m.idx === m.route.pts.length - 1 ? 'FINISH' : `GATE ${m.idx}/${m.route.pts.length - 1}`, color: '#f472b6' };
     }
+    if (this.scan) {
+      const s = this.shards[this.scan.i];
+      return { x: s.x, y: s.y, label: 'SHARD SIGNAL', color: '#67e8f9' };
+    }
     let best: Zone | null = null;
     let bd = Infinity;
     for (const p of this.pickups) {
@@ -2549,6 +3333,20 @@ class Game {
     font(small ? 11 : 12, 600);
     ctx.fillStyle = '#a5f3fc';
     ctx.fillText(`💠 ${this.save.shards.length}/25 shards   📦 ${this.save.deliveries}`, 24, small ? 58 : 64);
+    if (this.heat > 0 || this.cops.length) {
+      const st = this.stars();
+      const flash = this.cops.some((c) => !c.leaving) && Math.floor(this.time * 4) % 2 === 0;
+      font(small ? 18 : 22, 900);
+      ctx.fillStyle = flash ? '#ef4444' : '#f87171';
+      ctx.fillText('★'.repeat(st) + '☆'.repeat(3 - st), 18, small ? 92 : 102);
+      font(10, 700);
+      ctx.fillStyle = '#fca5a5';
+      ctx.fillText(this.bustT > 0 ? 'GET MOVING!' : this.coolT > 0 ? `COOLING ${Math.max(0, Math.ceil(7 - this.coolT))}s` : 'WANTED', small ? 84 : 98, small ? 89 : 98);
+    } else if (!small && !this.touch) {
+      font(10, 700);
+      ctx.fillStyle = this.scanCd > 0 ? 'rgba(165,243,252,.45)' : '#a5f3fc';
+      ctx.fillText(this.scanCd > 0 ? `SCANNER ${Math.ceil(this.scanCd)}s` : 'Q — SCAN FOR SHARDS', 18, 96);
+    }
 
     // objective arrow around the player
     const obj = this.objective();
@@ -2605,7 +3403,7 @@ class Game {
       if (m.kind === 'delivery') {
         font(12, 700);
         ctx.fillStyle = '#fbbf24';
-        ctx.fillText(`📦 ${m.cargo.toUpperCase()}`, w / 2, 32);
+        ctx.fillText(`📦 ${m.cargo.toUpperCase()}${m.fragile ? ` · FRAGILE${m.hits ? ` ×${m.hits}` : ''}` : ''}`, w / 2, 32);
         font(22, 800, '"JetBrains Mono", ui-monospace, monospace');
         ctx.fillStyle = m.timeLeft < 10 ? (Math.floor(this.time * 4) % 2 ? '#f87171' : '#fecaca') : '#fff';
         ctx.fillText(m.timeLeft > 0 ? fmtTime(m.timeLeft) : `LATE ${fmtTime(-m.timeLeft)}`, w / 2, 58);
@@ -2632,6 +3430,8 @@ class Game {
     const mx = w - R - 14;
     const my = R + 14;
     this.drawMinimap(ctx, mx, my, R);
+    if (!this.mission || !small) this.drawTracker(ctx, w - (small ? 170 : 210) - 6, my + R + (small ? 36 : 40), small);
+    this.drawComms(ctx, small);
 
     // vehicle gauges (bottom)
     const v = this.inCar;
@@ -2704,7 +3504,7 @@ class Game {
       ctx.fillStyle = '#e9d5ff';
       ctx.fillText(this.hint, w / 2, h - (this.touch ? 170 : 110));
     }
-    let y = small ? (m ? 150 : 160) : m ? 110 : 84;
+    let y = small ? (m ? 150 : 222) : m ? 110 : 84;
     const fit = (text: string, size: number, wgt: number, fam?: string) => {
       font(size, wgt, fam);
       const tw = ctx.measureText(text).width;
@@ -2735,7 +3535,7 @@ class Game {
       font(11, 600);
       ctx.textAlign = 'right';
       ctx.fillStyle = 'rgba(228,228,231,0.55)';
-      ctx.fillText(this.inCar ? 'WASD drive · Space drift · Shift boost · E exit · R recover · M map · Esc pause' : 'WASD move · Mouse aim · Shift dash · E / click enter vehicle · M map · Esc pause', w - 14, h - 12);
+      ctx.fillText(this.inCar ? 'WASD drive · Space drift · Shift boost · E exit · G garage · Q scan · R recover · M map · Esc pause' : 'WASD move · Mouse aim · Shift dash · E / click enter vehicle · Q scan · M map · Esc pause', w - 14, h - 12);
     }
   }
 
@@ -2769,6 +3569,11 @@ class Game {
     for (const r of this.world.repair) if (Math.hypot(r.x - this.px, r.y - this.py) < 900) dot(r.x, r.y, 2.5, '#34d399');
     for (const v of this.vehicles) if (v !== this.inCar && v.disabled <= 0 && Math.hypot(v.x - this.px, v.y - this.py) < 900) dot(v.x, v.y, 2.2, '#e5e7eb');
     for (const s of this.shards) if (!s.taken && Math.hypot(s.x - this.px, s.y - this.py) < 520) dot(s.x, s.y, 2.2, '#67e8f9', true);
+    if (this.scan) {
+      const s = this.shards[this.scan.i];
+      dot(s.x, s.y, 4, '#67e8f9', true);
+    }
+    for (const c of this.cops) if (!c.leaving) dot(c.x, c.y, 3, Math.floor(this.time * 8) % 2 ? '#ef4444' : '#3b82f6');
     if (!this.mission) {
       for (const p of this.pickups) dot(p.x, p.y, 3.2, '#fbbf24', true);
       for (const r of ROUTES) dot(r.pts[0].x, r.pts[0].y, 3, '#f472b6');
@@ -2797,7 +3602,7 @@ class Game {
     ctx.font = '700 9px Inter, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#c4b5fd';
-    ctx.fillText(this.world.district(this.px, this.py).toUpperCase(), cx, cy + R + 13);
+    ctx.fillText(`${this.world.district(this.px, this.py).toUpperCase()} · ${this.weatherName()}`, cx, cy + R + 13);
   }
 
   drawBigMap(ctx: CanvasRenderingContext2D) {
@@ -2883,17 +3688,25 @@ class Game {
     ctx.shadowBlur = 0;
     ctx.font = `600 ${Math.min(16, w / 30)}px Inter, sans-serif`;
     ctx.fillStyle = '#c4b5fd';
-    ctx.fillText('Courier jobs · street sprints · 25 hidden data shards', w / 2, h / 2);
+    ctx.font = `500 ${Math.min(13, w / 34)}px Inter, sans-serif`;
+    INTRO.forEach((l, i) => {
+      let t = l;
+      while (ctx.measureText(t).width > Math.min(w - 40, 600) && t.length > 10) t = t.slice(0, -2);
+      ctx.fillText(t === l ? l : t + '…', w / 2, h / 2 - 6 + i * 17);
+    });
     const pulse = 0.6 + Math.sin(performance.now() / 300) * 0.4;
     ctx.globalAlpha = pulse;
     ctx.font = `800 ${Math.min(20, w / 22)}px Inter, sans-serif`;
     ctx.fillStyle = '#22d3ee';
-    ctx.fillText(this.touch ? 'TAP TO START' : 'CLICK OR PRESS ENTER TO START', w / 2, h / 2 + 48);
+    ctx.fillText(this.touch ? 'TAP TO START' : 'CLICK OR PRESS ENTER TO START', w / 2, h / 2 + 66);
     ctx.globalAlpha = 1;
     ctx.font = `500 ${Math.min(12, w / 40)}px Inter, sans-serif`;
     ctx.fillStyle = '#a1a1aa';
-    ctx.fillText(this.touch ? 'Left stick to move · ENTER to get in a vehicle · BOOST · DRIFT · MAP' : 'WASD / arrows move · Mouse aim · Shift dash · E enter/exit · Space drift · M map', w / 2, h / 2 + 80);
-    if (this.save.earned > 0) ctx.fillText(`Welcome back — ¢${this.save.credits.toLocaleString()} · ${this.save.shards.length}/25 shards · ${this.save.deliveries} deliveries`, w / 2, h / 2 + 100);
+    ctx.fillText(this.touch ? 'Left stick to move · ENTER to get in · BOOST · DRIFT · MAP · LOG' : 'WASD move · Mouse aim · Shift dash · E enter/exit · Space drift · M map · J journal', w / 2, h / 2 + 92);
+    if (this.save.earned > 0 || this.save.story.chapter > 0) {
+      const ch = CHAPTERS[this.save.story.chapter];
+      ctx.fillText(`${ch ? `Chapter ${this.save.story.chapter + 1}: ${ch.title}` : 'Story complete'} · ¢${this.save.credits.toLocaleString()} · ${this.save.shards.length}/25 shards`, w / 2, h / 2 + 110);
+    }
   }
   drawPause(ctx: CanvasRenderingContext2D) {
     const { w, h } = this;

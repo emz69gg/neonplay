@@ -29,6 +29,13 @@ export default function NeonCity({ api, fresh }: GameProps) {
           api.reportScore(save.earned);
         } else if (e.type === 'delivery') {
           api.finish(save.earned, { win: e.onTime, activity: 'delivery', deliveries: e.deliveries, credits: e.reward });
+        } else if (e.type === 'escape') {
+          api.finish(save.earned, { win: true, activity: 'escape', stars: e.stars });
+        } else if (e.type === 'chapter') {
+          if (e.final) api.finish(save.earned, { win: true, activity: 'story', chapter: e.chapter });
+          else api.reward({ xp: 60 * e.chapter, coins: 30 * e.chapter }, `Neon City — chapter ${e.chapter} complete: ${e.title}`);
+        } else if (e.type === 'upgrade') {
+          api.reward({ xp: 15, coins: 0 }, `Garage: upgrade level ${e.level} installed`);
         } else if (e.type === 'race') {
           api.finish(save.earned, { win: e.medal !== null, activity: 'race', medal: e.medal, route: e.route, time: e.time });
         }
